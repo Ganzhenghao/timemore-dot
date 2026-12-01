@@ -7,7 +7,6 @@ import { onMounted, ref } from 'vue'
 import { api, type DbConfigView } from '../api/client'
 import { useDeviceStore } from '../stores/device'
 import { useToastStore } from '../stores/toast'
-import ConfirmDialog from '../components/ConfirmDialog.vue'
 
 const device = useDeviceStore()
 const toast = useToastStore()
@@ -22,18 +21,6 @@ onMounted(async () => {
     toast.push(`读取配置失败: ${(e as Error).message}`, 'err')
   }
 })
-
-// ── 设备工具 ─────────────────────────────────────────────────────────
-const powerOffConfirm = ref(false)
-
-async function confirmPowerOff(): Promise<void> {
-  try {
-    const ok = await device.ensureScale().powerOff()
-    toast.push(ok ? '关机指令已发送' : '关机指令未确认（秤可能已断开）', ok ? 'ok' : 'warn')
-  } catch (e) {
-    toast.push(`发送失败: ${(e as Error).message}`, 'err')
-  }
-}
 </script>
 
 <template>
@@ -95,12 +82,6 @@ async function confirmPowerOff(): Promise<void> {
       <p v-if="device.deviceInfo.modelMismatch" class="warn-tip">
         型号与 TES017 不符（{{ device.deviceInfo.modelNumber }}），本应用仅针对 DOT 实现，其他型号可能工作异常。
       </p>
-
-      <div v-if="device.isConnected" class="actions">
-        <button class="btn" @click="device.reconnect()">重新连接</button>
-        <button class="btn" @click="device.disconnect()">断开</button>
-        <button class="btn danger" @click="powerOffConfirm = true">秤关机</button>
-      </div>
     </section>
 
     <!-- 说明 -->
@@ -112,15 +93,6 @@ async function confirmPowerOff(): Promise<void> {
         页面刷新后需重新连接秤（浏览器授权限制）。
       </p>
     </section>
-
-    <ConfirmDialog
-      v-model:open="powerOffConfirm"
-      title="关闭电子秤？"
-      message="将发送关机指令，秤会进入关机/休眠状态，可随时通过秤上的按键重新开机。"
-      confirm-text="关机"
-      danger
-      @confirm="confirmPowerOff"
-    />
   </div>
 </template>
 
@@ -193,16 +165,10 @@ h1 {
   line-height: 1.6;
 }
 
-.actions {
-  display: flex;
-  gap: 10px;
-}
-
 .dev-info {
   display: grid;
   grid-template-columns: repeat(2, 1fr);
   gap: 8px 24px;
-  margin-bottom: 16px;
 }
 
 .dev-info div {
@@ -219,25 +185,6 @@ h1 {
 .warn-tip {
   color: var(--warn);
   font-size: 12px;
-  margin-bottom: 12px;
-}
-
-.btn {
-  padding: 9px 16px;
-  border-radius: 4px;
-  border: 1px solid var(--bd-strong);
-  background: var(--bg);
-  color: var(--tx);
-  font-size: 13px;
-  cursor: pointer;
-}
-
-.btn:hover:not(:disabled) {
-  background: var(--bg-raise);
-}
-
-.btn.danger {
-  color: var(--err);
-  border-color: rgba(224, 85, 85, 0.4);
+  margin-top: 12px;
 }
 </style>

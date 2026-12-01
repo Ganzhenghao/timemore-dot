@@ -3,7 +3,7 @@
  * 确认对话框：原生 <dialog> + showModal()（modern-web-guidance dialog 指南）。
  * 破坏性操作时 autofocus 落在安全按钮（取消）。
  */
-import { ref, watch } from 'vue'
+import { ref, useId, watch } from 'vue'
 
 const props = withDefaults(
   defineProps<{
@@ -24,6 +24,8 @@ const emit = defineEmits<{
 }>()
 
 const el = ref<HTMLDialogElement | null>(null)
+/** KeepAlive 会让多个弹窗实例常驻 DOM，标题 id 需唯一才能保证 aria-labelledby 指向正确 */
+const titleId = useId()
 
 watch(
   () => props.open,
@@ -48,10 +50,10 @@ function onClose(): void {
 <template>
   <dialog
     ref="el"
-    aria-labelledby="confirm-title"
+    :aria-labelledby="titleId"
     @close="onClose"
   >
-    <h2 id="confirm-title">{{ title }}</h2>
+    <h2 :id="titleId">{{ title }}</h2>
     <p v-if="message" class="msg">{{ message }}</p>
     <form method="dialog" class="actions">
       <button :value="'cancel'" class="btn ghost" autofocus>取消</button>

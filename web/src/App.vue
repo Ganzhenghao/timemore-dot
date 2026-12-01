@@ -13,6 +13,7 @@ import PlansView from './views/PlansView.vue'
 import HistoryView from './views/HistoryView.vue'
 import SettingsView from './views/SettingsView.vue'
 import AppToast from './components/AppToast.vue'
+import DeviceActions from './components/DeviceActions.vue'
 
 type Tab = 'weigh' | 'plans' | 'history' | 'settings'
 
@@ -77,6 +78,8 @@ onMounted(() => {
           </span>
         </template>
       </div>
+
+      <DeviceActions v-if="device.isConnected" />
 
       <!-- 模式切换：仅称量页可见，放在顶栏避免占用左栏纵向空间 -->
       <div
