@@ -9,7 +9,8 @@ import { useToastStore } from '../stores/toast'
 import { usePlansStore } from '../stores/plans'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import BrewChart from '../components/BrewChart.vue'
-import { formatClock, targetCurve } from '../core/planModel'
+import ToggleSwitch from '../components/ToggleSwitch.vue'
+import { effectiveSteps, formatClock, scaleFor, targetCurve } from '../core/planModel'
 import type { SessionSample } from '../core/brewSession'
 
 const toast = useToastStore()
@@ -24,10 +25,10 @@ const loading = ref(false)
 const detail = ref<{
   id: number
   samples: SessionSample[]
-  steps: ReturnType<typeof targetCurve> | null
   planName: string | null
 } | null>(null)
 const detailRow = ref<BrewRecordRow | null>(null)
+const historyScaleTarget = ref(true)
 const ratingDraft = ref(0)
 const notesDraft = ref('')
 const deleteConfirm = ref(false)
@@ -60,10 +61,10 @@ async function openDetail(row: BrewRecordRow): Promise<void> {
     detail.value = {
       id: d.id,
       samples,
-      steps: plan ? targetCurve(plan.steps) : null,
       planName: plan?.name ?? null,
     }
     detailRow.value = d
+    historyScaleTarget.value = true
     ratingDraft.value = d.rating ?? 0
     notesDraft.value = d.notes ?? ''
   } catch (e) {
@@ -103,10 +104,31 @@ function fmtDuration(ms: number | null): string {
   return ms != null ? formatClock(ms / 1000) : '—'
 }
 
-const detailStepsForChart = computed(() => {
+const detailPlan = computed(() => {
   if (!detailRow.value?.planId) return null
-  const plan = plans.list.find((p) => p.id === detailRow.value?.planId)
-  return plan?.steps ?? null
+  return plans.list.find((p) => p.id === detailRow.value?.planId) ?? null
+})
+
+const detailScale = computed(() => scaleFor(detailPlan.value, detailRow.value?.coffeeWeight, true))
+
+const detailStepsForChart = computed(() => {
+  if (!detailPlan.value) return null
+  return effectiveSteps(detailPlan.value, detailRow.value?.coffeeWeight, historyScaleTarget.value)
+})
+
+const detailTargetCurve = computed(() => {
+  return detailStepsForChart.value ? targetCurve(detailStepsForChart.value) : null
+})
+
+const detailScaleHint = computed(() => {
+  const plan = detailPlan.value
+  const row = detailRow.value
+  if (!plan || !row) return ''
+  const sc = detailScale.value
+  if (sc == null) return '记录或计划未设粉量，按原计划对比'
+  if (!historyScaleTarget.value) return `当前按原计划（${plan.coffeeWeight}g）对比`
+  if (Math.abs(sc - 1) <= 1e-6) return `粉量与计划一致（${plan.coffeeWeight}g）`
+  return `已按记录 ${row.coffeeWeight}g / 计划 ${plan.coffeeWeight}g 换算`
 })
 </script>
 
@@ -161,7 +183,15 @@ const detailStepsForChart = computed(() => {
         <h2>{{ fmtDate(detailRow.startedAt) }}</h2>
         <button class="btn tiny danger" @click="deletingId = detailRow.id; deleteConfirm = true">删除记录</button>
       </div>
-      <BrewChart :samples="detail.samples" :target-curve="detail.steps" :steps="detailStepsForChart" :height="260" />
+      <div v-if="detailPlan" class="detail-scale">
+        <ToggleSwitch
+          v-model="historyScaleTarget"
+          label="按本记录粉量换算目标曲线"
+          :disabled="detailScale == null"
+        />
+        <span class="detail-scale-hint">{{ detailScaleHint }}</span>
+      </div>
+      <BrewChart :samples="detail.samples" :target-curve="detailTargetCurve" :steps="detailStepsForChart" :height="260" />
 
       <div class="detail-grid">
         <div class="d-item"><span>时长</span><b class="num">{{ fmtDuration(detailRow.durationMs) }}</b></div>
@@ -293,6 +323,23 @@ const detailStepsForChart = computed(() => {
 .detail-head h2 {
   font-size: 15px;
   font-weight: 400;
+}
+
+.detail-scale {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.detail-scale :deep(.switch-label) {
+  font-size: 12px;
+}
+
+.detail-scale-hint {
+  font-size: 12px;
+  color: var(--tx-faint);
 }
 
 .detail-grid {

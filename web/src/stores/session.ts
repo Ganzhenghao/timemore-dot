@@ -5,7 +5,7 @@
 import { computed, onScopeDispose, reactive, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
 import { BrewSession } from '../core/brewSession'
-import { stepAt, targetAt, type BrewPlan } from '../core/planModel'
+import { effectiveSteps, stepAt, targetAt, type BrewPlan, type PlanStep } from '../core/planModel'
 import { api } from '../api/client'
 import { useDeviceStore } from './device'
 import { usePlansStore } from './plans'
@@ -22,6 +22,7 @@ export const useSessionStore = defineStore('session', () => {
   const session = reactive(new BrewSession())
   const nowMs = ref(Date.now())
   const autoStart = ref(localStorage.getItem('autoStart') !== '0')
+  const scaleTarget = ref(localStorage.getItem('scaleTarget') !== '0')
   const selectedPlanId = ref<number | null>(null)
   const armingCountdown = ref(0)
 
@@ -46,6 +47,7 @@ export const useSessionStore = defineStore('session', () => {
   }, 100)
   onScopeDispose(() => clearInterval(tickTimer))
   watch(autoStart, (v) => localStorage.setItem('autoStart', v ? '1' : '0'))
+  watch(scaleTarget, (v) => localStorage.setItem('scaleTarget', v ? '1' : '0'))
 
   const elapsedMs = computed(() => Math.max(0, session.elapsedMs(nowMs.value)))
   /** 预备倒计时剩余毫秒；主按钮进度条用 */
@@ -105,19 +107,27 @@ export const useSessionStore = defineStore('session', () => {
     if (selectedPlanId.value == null) return null
     return plans.list.find((p) => p.id === selectedPlanId.value) ?? null
   })
+  const activeSteps = computed<PlanStep[]>(() =>
+    activePlan.value ? effectiveSteps(activePlan.value, coffeeWeight.value, scaleTarget.value) : [],
+  )
+  const selectedSteps = computed<PlanStep[]>(() =>
+    selectedPlan.value ? effectiveSteps(selectedPlan.value, coffeeWeight.value, scaleTarget.value) : [],
+  )
 
   const planProgress = computed(() => {
     const plan = activePlan.value
     if (!plan) return null
+    const steps = activeSteps.value
     const tS = elapsedMs.value / 1000
-    const { current, next, done } = stepAt(plan.steps, tS)
+    const { current, next, done } = stepAt(steps, tS)
+    const targetG = targetAt(steps, tS)
     return {
       current,
       next,
       done,
-      targetG: targetAt(plan.steps, tS),
-      deltaG: waterG.value - targetAt(plan.steps, tS),
-      totalS: plan.steps.reduce((m, s) => Math.max(m, s.endS), 0),
+      targetG,
+      deltaG: waterG.value - targetG,
+      totalS: steps.reduce((m, s) => Math.max(m, s.endS), 0),
     }
   })
 
@@ -225,6 +235,7 @@ export const useSessionStore = defineStore('session', () => {
   return {
     session,
     autoStart,
+    scaleTarget,
     selectedPlanId,
     armingCountdown,
     armingRemainMs,
@@ -240,6 +251,8 @@ export const useSessionStore = defineStore('session', () => {
     ratio,
     activePlan,
     selectedPlan,
+    activeSteps,
+    selectedSteps,
     planProgress,
     armOrStart,
     primaryAction,

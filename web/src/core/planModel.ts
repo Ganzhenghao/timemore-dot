@@ -50,6 +50,41 @@ export function validateSteps(steps: PlanStep[]): string | null {
   return null
 }
 
+/**
+ * 缩放系数：实际粉量 / 计划粉量。
+ * 换算关闭、计划未设粉量或实际未设粉量（无基准）时返回 null。
+ */
+export function scaleFor(
+  plan: Pick<BrewPlan, 'coffeeWeight'> | null | undefined,
+  actualCoffee: number | null | undefined,
+  enabled = true,
+): number | null {
+  if (!enabled) return null
+  const base = plan?.coffeeWeight
+  if (base == null || !Number.isFinite(base) || base <= 0) return null
+  if (actualCoffee == null || !Number.isFinite(actualCoffee) || actualCoffee <= 0) return null
+  return actualCoffee / base
+}
+
+/** 按系数缩放注水步骤的目标克重（保留 1 位小数），时间轴与停顿步骤不变 */
+export function scaledSteps(steps: PlanStep[], scale: number): PlanStep[] {
+  if (!Number.isFinite(scale) || scale <= 0 || scale === 1) return steps
+  return steps.map((s) => {
+    if (s.type !== 'pour' || s.targetG == null || !Number.isFinite(s.targetG)) return { ...s }
+    return { ...s, targetG: Math.round(s.targetG * scale * 10) / 10 }
+  })
+}
+
+/** 生效步骤：换算开启且有粉量基准时按比例缩放，否则原样返回 plan.steps */
+export function effectiveSteps(
+  plan: Pick<BrewPlan, 'coffeeWeight' | 'steps'>,
+  actualCoffee: number | null | undefined,
+  enabled = true,
+): PlanStep[] {
+  const scale = scaleFor(plan, actualCoffee, enabled)
+  return scale == null ? plan.steps : scaledSteps(plan.steps, scale)
+}
+
 /** 计划总时长（秒） */
 export function planDurationS(steps: PlanStep[]): number {
   return steps.reduce((m, s) => Math.max(m, s.endS), 0)

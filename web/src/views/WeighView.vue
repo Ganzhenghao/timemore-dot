@@ -14,7 +14,7 @@ import BrewChart from '../components/BrewChart.vue'
 import ToggleSwitch from '../components/ToggleSwitch.vue'
 import type { ScaleSimulator } from '../ble/simulator'
 import { ScaleConnectError } from '../ble/scaleClient'
-import { targetCurve, formatClock, planDurationS } from '../core/planModel'
+import { effectiveSteps, formatClock, planDurationS, scaleFor, targetCurve } from '../core/planModel'
 
 const device = useDeviceStore()
 const session = useSessionStore()
@@ -110,10 +110,13 @@ function simPlayFullBrew(): void {
     return
   }
   const s = device.ensureScale() as ScaleSimulator
-  // 按计划的注水步骤生成注水脚本：速率 = 段注水量 / 段时长
+  // 按生效步骤（含粉量换算）生成注水脚本：速率 = 段注水量 / 段时长
+  const steps = session.selectedPlan
+    ? session.selectedSteps
+    : effectiveSteps(plan, session.coffeeWeight, session.scaleTarget)
   const script: { rateGps: number; durMs: number }[] = []
   let prev = 0
-  for (const st of plan.steps) {
+  for (const st of steps) {
     if (st.type === 'pour') {
       const amount = (st.targetG ?? 0) - prev
       const durS = st.endS - st.startS
@@ -157,13 +160,14 @@ const coffeeText = computed(() => (session.coffeeWeight == null ? '' : session.c
 /** 选中计划的时间轴：把步骤之间的空档补成停顿，保证分段条连续 */
 const planBar = computed(() => {
   const plan = session.selectedPlan
-  if (!plan || plan.steps.length === 0) return null
-  const totalS = planDurationS(plan.steps)
+  const steps = session.selectedSteps
+  if (!plan || steps.length === 0) return null
+  const totalS = planDurationS(steps)
   if (totalS <= 0) return null
 
   const segs: PlanSegment[] = []
   let t = 0
-  for (const s of plan.steps) {
+  for (const s of steps) {
     if (s.startS > t) segs.push({ type: 'pause', startS: t, endS: s.startS })
     const start = Math.max(t, s.startS)
     if (s.endS > start) {
@@ -172,14 +176,26 @@ const planBar = computed(() => {
     t = Math.max(t, s.endS)
   }
 
-  const pours = plan.steps.filter((s) => s.type === 'pour').length
-  const targetG = [...plan.steps].reverse().find((s) => s.type === 'pour')?.targetG ?? 0
+  const pours = steps.filter((s) => s.type === 'pour').length
+  const targetG = [...steps].reverse().find((s) => s.type === 'pour')?.targetG ?? 0
   return { totalS, pours, targetG, segs }
 })
 const planSegments = computed(() => planBar.value?.segs ?? [])
 const planPours = computed(() => planBar.value?.pours ?? 0)
 const planTargetG = computed(() => planBar.value?.targetG ?? 0)
 const planTotalText = computed(() => (planBar.value ? formatClock(planBar.value.totalS) : ''))
+const planMetaLeft = computed(() => {
+  const bar = planBar.value
+  const plan = session.selectedPlan
+  if (!bar || !plan) return '自由冲煮 · 仅计时'
+  const base = `${planPours.value} 段注水`
+  if (!session.scaleTarget) return base
+  if (plan.coffeeWeight == null || plan.coffeeWeight <= 0) return `${base} · 计划未设粉量`
+  if (session.coffeeWeight == null || session.coffeeWeight <= 0) return `${base} · 设粉量后按比例换算`
+  const sc = scaleFor(plan, session.coffeeWeight, true)
+  if (sc != null && Math.abs(sc - 1) > 1e-6) return `${base} · 按 ${session.coffeeWeight}g 换算`
+  return base
+})
 const planBarLabel = computed(() => {
   const bar = planBar.value
   const plan = session.selectedPlan
@@ -258,10 +274,23 @@ const ratioText = computed(() => {
 })
 
 // 图表计划：开始后用激活计划（跟踪进度），未开始用选中计划（预览目标曲线）
+// 与 session.planProgress 共用 activeSteps，保证 BrewChart 当前步骤引用一致
 const chartPlan = computed(() => session.activePlan ?? session.selectedPlan)
+const chartSteps = computed(() => {
+  if (session.activePlan) return session.activeSteps
+  if (session.selectedPlan) return session.selectedSteps
+  return null
+})
 const chartTargetCurve = computed(() => {
+  const steps = chartSteps.value
+  return steps?.length ? targetCurve(steps) : null
+})
+const chartLegendText = computed(() => {
   const plan = chartPlan.value
-  return plan ? targetCurve(plan.steps) : null
+  if (!plan) return '计划目标'
+  const sc = scaleFor(plan, session.coffeeWeight, session.scaleTarget)
+  if (sc == null || Math.abs(sc - 1) <= 1e-6) return '计划目标'
+  return `计划目标（按 ${session.coffeeWeight}g 换算）`
 })
 
 const fmtStep = (s: { label?: string; type: string; startS: number; endS: number; targetG?: number }) =>
@@ -392,6 +421,11 @@ const fmtStep = (s: { label?: string; type: string; startS: number; endS: number
             </div>
           </div>
 
+          <div class="r-row scale-row">
+            <span class="r-label">动态换算</span>
+            <ToggleSwitch v-model="session.scaleTarget" label="按实际粉量换算注水目标" />
+          </div>
+
           <div v-if="planBar" class="plan-bar" :class="{ active: planProgressActive }" role="img" :aria-label="planBarLabel">
             <span
               v-for="(seg, i) in planSegments"
@@ -404,7 +438,7 @@ const fmtStep = (s: { label?: string; type: string; startS: number; endS: number
             <span class="playhead" :style="{ left: `${playheadPct}%` }" aria-hidden="true"></span>
           </div>
           <div class="plan-meta">
-            <span>{{ planBar ? `${planPours} 段注水` : '自由冲煮 · 仅计时' }}</span>
+            <span>{{ planMetaLeft }}</span>
             <span v-if="planBar" class="num">目标 <strong>{{ planTargetG }} g</strong> · {{ planTotalText }}</span>
           </div>
         </div>
@@ -471,13 +505,13 @@ const fmtStep = (s: { label?: string; type: string; startS: number; endS: number
       <div class="chart-head">
         <span class="chart-title">冲煮曲线</span>
         <span v-if="chartTargetCurve" class="chart-legend">
-          <span class="dash-sample" aria-hidden="true"></span>计划目标
+          <span class="dash-sample" aria-hidden="true"></span>{{ chartLegendText }}
         </span>
       </div>
       <BrewChart
         :samples="session.session.samples"
         :target-curve="chartTargetCurve"
-        :steps="chartPlan?.steps ?? null"
+        :steps="chartSteps"
         :live="session.running"
         :current-step="session.planProgress?.current ?? null"
         :height="300"
@@ -498,7 +532,7 @@ const fmtStep = (s: { label?: string; type: string; startS: number; endS: number
           <div class="pp-row">
             <span class="pp-label">目标 / 实际</span>
             <span class="pp-value num">
-              {{ session.planProgress.targetG.toFixed(0) }}g / {{ session.waterG.toFixed(1) }}g
+              {{ session.planProgress.targetG.toFixed(1) }}g / {{ session.waterG.toFixed(1) }}g
               <span :class="session.planProgress.deltaG >= 0 ? 'delta-pos' : 'delta-neg'">
                 {{ session.planProgress.deltaG >= 0 ? '+' : '' }}{{ session.planProgress.deltaG.toFixed(1) }}
               </span>
@@ -930,6 +964,16 @@ const fmtStep = (s: { label?: string; type: string; startS: number; endS: number
   right: 4px;
   color: var(--tx-mute);
   pointer-events: none;
+}
+
+.scale-row :deep(.switch-row) {
+  flex: 1;
+  justify-content: space-between;
+}
+
+.scale-row :deep(.switch-label) {
+  font-size: 12px;
+  color: var(--tx-2);
 }
 
 .plan-bar {

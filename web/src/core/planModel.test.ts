@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import {
   defaultPlan,
+  effectiveSteps,
   formatClock,
   planDurationS,
+  scaleFor,
+  scaledSteps,
   stepAt,
   targetAt,
   targetCurve,
@@ -96,5 +99,63 @@ describe('工具', () => {
   it('时钟格式', () => {
     expect(formatClock(75)).toBe('01:15')
     expect(formatClock(0)).toBe('00:00')
+  })
+})
+
+describe('按实际粉量动态换算', () => {
+  const plan = defaultPlan() // 15g → 45 / 120 / 240g
+
+  it('scaleFor：正常计算缩放系数', () => {
+    expect(scaleFor(plan, 30, true)).toBe(2)
+    expect(scaleFor(plan, 15, true)).toBe(1)
+    expect(scaleFor(plan, 7.5, true)).toBe(0.5)
+  })
+
+  it('scaleFor：开关关闭或缺少有效粉量基准返回 null', () => {
+    expect(scaleFor(plan, 30, false)).toBeNull()
+    expect(scaleFor(plan, null, true)).toBeNull()
+    expect(scaleFor(plan, 0, true)).toBeNull()
+    expect(scaleFor(plan, -5, true)).toBeNull()
+    expect(scaleFor({ coffeeWeight: null }, 30, true)).toBeNull()
+    expect(scaleFor({ coffeeWeight: 0 }, 30, true)).toBeNull()
+    expect(scaleFor(null, 30, true)).toBeNull()
+  })
+
+  it('scaledSteps：按 2 倍缩放注水目标，停顿与时间轴不变且不篡改原数组', () => {
+    const out = scaledSteps(plan.steps, 2)
+    expect(out[0]?.targetG).toBe(90)
+    expect(out[1]?.type).toBe('pause')
+    expect(out[1]?.targetG).toBeUndefined()
+    expect(out[2]?.targetG).toBe(240)
+    expect(out[4]?.targetG).toBe(480)
+    expect(out[0]?.startS).toBe(0)
+    expect(out[0]?.endS).toBe(10)
+    expect(plan.steps[0]?.targetG).toBe(45)
+  })
+
+  it('scaledSteps：非整数系数保留 1 位小数', () => {
+    const out = scaledSteps(plan.steps, 1.23)
+    // 45 * 1.23 = 55.35 → 55.4；120 * 1.23 = 147.6；240 * 1.23 = 295.2
+    expect(out[0]?.targetG).toBe(55.4)
+    expect(out[2]?.targetG).toBe(147.6)
+    expect(out[4]?.targetG).toBe(295.2)
+  })
+
+  it('effectiveSteps 与 targetCurve / targetAt / stepAt 组合联动', () => {
+    const scaled = effectiveSteps(plan, 30, true)
+    expect(targetCurve(scaled)).toContainEqual({ tS: 10, wG: 90 })
+    expect(targetCurve(scaled)).toContainEqual({ tS: 70, wG: 480 })
+    expect(targetAt(scaled, 5)).toBeCloseTo(45, 5)
+    expect(targetAt(scaled, 67.5)).toBeCloseTo(440, 5)
+
+    const { current } = stepAt(scaled, 5)
+    expect(current?.targetG).toBe(90)
+    // 引用与 scaled 数组元素一致，保证 BrewChart 高亮判定成立
+    expect(current).toBe(scaled[0])
+
+    // 开关关闭回退原步骤
+    const raw = effectiveSteps(plan, 30, false)
+    expect(raw).toBe(plan.steps)
+    expect(targetAt(raw, 5)).toBeCloseTo(22.5, 5)
   })
 })
