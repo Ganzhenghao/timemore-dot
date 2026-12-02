@@ -12,9 +12,20 @@ import { useModeStore } from '../stores/mode'
 import { useToastStore } from '../stores/toast'
 import BrewChart from '../components/BrewChart.vue'
 import ToggleSwitch from '../components/ToggleSwitch.vue'
+import PlanCueCard from '../components/PlanCueCard.vue'
+import PlanStepsGrid from '../components/PlanStepsGrid.vue'
+import PlanCockpitPanels from '../components/PlanCockpitPanels.vue'
+import PlanFocusHero from '../components/PlanFocusHero.vue'
 import type { ScaleSimulator } from '../ble/simulator'
 import { ScaleConnectError } from '../ble/scaleClient'
-import { effectiveSteps, formatClock, planDurationS, scaleFor, targetCurve } from '../core/planModel'
+import {
+  effectiveSteps,
+  formatClock,
+  planDurationS,
+  scaleFor,
+  stepAt,
+  targetCurve,
+} from '../core/planModel'
 
 const device = useDeviceStore()
 const session = useSessionStore()
@@ -293,8 +304,87 @@ const chartLegendText = computed(() => {
   return `计划目标（按 ${session.coffeeWeight}g 换算）`
 })
 
-const fmtStep = (s: { label?: string; type: string; startS: number; endS: number; targetG?: number }) =>
-  `${s.label ?? (s.type === 'pour' ? '注水' : '停顿')} · ${formatClock(s.startS)}–${formatClock(s.endS)}${s.targetG ? ` → ${s.targetG}g` : ''}`
+// ── 右侧三视图（提词导览 / 分栏驾驶舱 / 手冲专注） ─────────────────────
+type WeighViewMode = 'guide' | 'cockpit' | 'focus'
+const WEIGH_VIEW_MODES: { key: WeighViewMode; label: string; icon: string }[] = [
+  { key: 'guide', label: '提词导览', icon: 'M4 6h16M4 12h16M4 18h10' },
+  { key: 'cockpit', label: '分栏驾驶舱', icon: 'M4 5h16v14H4z M12 5v14' },
+  { key: 'focus', label: '手冲专注', icon: 'M4 9V4h5 M15 4h5v5 M20 15v5h-5 M9 20H4v-5' },
+]
+
+function readWeighView(): WeighViewMode {
+  const v = localStorage.getItem('weighView')
+  return v === 'cockpit' || v === 'focus' ? v : 'guide'
+}
+
+const weighView = ref<WeighViewMode>(readWeighView())
+function setWeighView(k: WeighViewMode): void {
+  weighView.value = k
+  localStorage.setItem('weighView', k)
+}
+
+const showFlow = ref(localStorage.getItem('chartShowFlow') !== '0')
+function toggleFlow(): void {
+  showFlow.value = !showFlow.value
+  localStorage.setItem('chartShowFlow', showFlow.value ? '1' : '0')
+}
+
+const viewSteps = computed(() => chartSteps.value ?? [])
+
+/** 预览（未绑定激活计划）时固定 t=0，避免与自由冲煮的实际计时混叠 */
+const viewElapsedS = computed(() => (session.activePlan ? session.elapsedMs / 1000 : 0))
+
+/**
+ * 三视图共用进度：冲煮中跟随激活计划；选中计划未开始时按 t=0 预览，
+ * 让用户在开始前就能看到阶段结构与第一步指令。
+ */
+const viewProgress = computed(() => {
+  if (session.activePlan) return session.planProgress
+  const steps = session.selectedSteps
+  if (!steps.length) return null
+  const at = stepAt(steps, 0)
+  return {
+    current: at.current,
+    next: at.next,
+    done: at.done,
+    targetG: 0,
+    deltaG: 0,
+    totalS: planDurationS(steps),
+  }
+})
+
+/** 图表高度随视图调整：驾驶舱下方信息最重，专注模式图表退居辅助 */
+const chartHeight = computed(() => {
+  if (!chartPlan.value) return 420
+  if (weighView.value === 'cockpit') return 320
+  if (weighView.value === 'focus') return 275
+  return 300
+})
+
+const chartHeadSub = computed(() => {
+  const plan = chartPlan.value
+  if (!plan) return '自由冲煮 · 无计划目标'
+  const sc = scaleFor(plan, session.coffeeWeight, session.scaleTarget)
+  if (sc != null && Math.abs(sc - 1) > 1e-6) return `${plan.name} · 按 ${session.coffeeWeight}g 换算`
+  return plan.name
+})
+
+/** 驾驶舱图表上方的紧凑状态条 */
+const stripInfo = computed(() => {
+  const p = viewProgress.value
+  if (!p) return null
+  const kind = p.done ? 'done' : p.current ? p.current.type : 'gap'
+  const label = p.done ? '冲煮计划已完成' : p.current?.label ?? '阶段间隙'
+  const endS = p.done ? 0 : p.current ? p.current.endS : p.next?.startS ?? 0
+  const timeText = p.done ? formatClock(p.totalS) : `剩余 ${Math.max(0, endS - viewElapsedS.value).toFixed(1)}s`
+  return {
+    kind,
+    label,
+    timeText,
+    deltaClass: Math.abs(p.deltaG) <= 2.5 ? 'ok' : p.deltaG > 0 ? 'pos' : 'neg',
+    deltaText: `${p.deltaG >= 0 ? '+' : ''}${p.deltaG.toFixed(1)}g`,
+  }
+})
 </script>
 
 <template>
@@ -500,55 +590,132 @@ const fmtStep = (s: { label?: string; type: string; startS: number; endS: number
       </div>
     </section>
 
-    <!-- 右栏：曲线 + 计划进度（仅手冲） -->
+    <!-- 右栏：曲线 + 三视图计划执行面板（仅手冲，布局可切换） -->
     <section v-if="mode === 'pour'" class="pane chart-pane" aria-label="冲煮曲线">
       <div class="chart-head">
-        <span class="chart-title">冲煮曲线</span>
-        <span v-if="chartTargetCurve" class="chart-legend">
-          <span class="dash-sample" aria-hidden="true"></span>{{ chartLegendText }}
-        </span>
+        <div class="chart-head-left">
+          <span class="chart-title">冲煮曲线</span>
+          <span class="chart-sub">{{ chartHeadSub }}</span>
+        </div>
+        <div v-if="chartPlan" class="view-switcher" role="tablist" aria-label="右侧视图模式">
+          <button
+            v-for="v in WEIGH_VIEW_MODES"
+            :key="v.key"
+            type="button"
+            role="tab"
+            class="view-tab"
+            :class="{ on: weighView === v.key }"
+            :aria-selected="weighView === v.key"
+            @click="setWeighView(v.key)"
+          >
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path :d="v.icon" />
+            </svg>
+            {{ v.label }}
+          </button>
+        </div>
       </div>
-      <BrewChart
-        :samples="session.session.samples"
-        :target-curve="chartTargetCurve"
-        :steps="chartSteps"
-        :live="session.running"
-        :current-step="session.planProgress?.current ?? null"
-        :height="300"
+
+      <!-- 手冲专注：大字提词置顶，曲线退居辅助 -->
+      <PlanFocusHero
+        v-if="weighView === 'focus' && viewProgress"
+        :steps="viewSteps"
+        :current="viewProgress.current"
+        :next="viewProgress.next"
+        :done="viewProgress.done"
+        :elapsed-s="viewElapsedS"
+        :water-g="session.waterG"
+        :target-g="viewProgress.targetG"
+        :delta-g="viewProgress.deltaG"
+        :total-s="viewProgress.totalS"
       />
 
-      <div v-if="session.planProgress" class="plan-progress" :class="{ done: session.planProgress.done }">
-        <template v-if="!session.planProgress.done">
-          <div class="pp-row">
-            <span class="pp-label">{{ session.planProgress.current ? '当前步骤' : '间隙' }}</span>
-            <span class="pp-value">{{
-              session.planProgress.current ? fmtStep(session.planProgress.current) : '等待下一阶段'
-            }}</span>
-          </div>
-          <div v-if="session.planProgress.next" class="pp-row">
-            <span class="pp-label">下一步</span>
-            <span class="pp-value mute">{{ fmtStep(session.planProgress.next) }}</span>
-          </div>
-          <div class="pp-row">
-            <span class="pp-label">目标 / 实际</span>
-            <span class="pp-value num">
-              {{ session.planProgress.targetG.toFixed(1) }}g / {{ session.waterG.toFixed(1) }}g
-              <span :class="session.planProgress.deltaG >= 0 ? 'delta-pos' : 'delta-neg'">
-                {{ session.planProgress.deltaG >= 0 ? '+' : '' }}{{ session.planProgress.deltaG.toFixed(1) }}
-              </span>
-            </span>
-          </div>
-        </template>
-        <template v-else>
-          <div class="pp-row">
-            <span class="pp-label">状态</span>
-            <span class="pp-value ok-text">冲煮计划已完成</span>
-          </div>
-        </template>
+      <!-- 提词导览：执行提词卡置顶 -->
+      <PlanCueCard
+        v-else-if="weighView === 'guide' && viewProgress"
+        :steps="viewSteps"
+        :current="viewProgress.current"
+        :next="viewProgress.next"
+        :done="viewProgress.done"
+        :elapsed-s="viewElapsedS"
+        :water-g="session.waterG"
+        :target-g="viewProgress.targetG"
+        :delta-g="viewProgress.deltaG"
+        :total-s="viewProgress.totalS"
+      />
+
+      <div class="chart-card">
+        <div class="chart-toolbar">
+          <span v-if="chartTargetCurve" class="chart-legend">
+            <span class="dash-sample" aria-hidden="true"></span>{{ chartLegendText }}
+          </span>
+          <span v-else class="chart-legend mute-legend">实际注水 · 实线</span>
+          <span v-if="showFlow" class="chart-legend">
+            <span class="flow-sample" aria-hidden="true"></span>流速 g/s
+          </span>
+          <button
+            type="button"
+            class="flow-toggle"
+            :class="{ on: showFlow }"
+            :aria-pressed="showFlow"
+            @click="toggleFlow()"
+          >流速曲线</button>
+        </div>
+
+        <!-- 分栏驾驶舱：状态条贴在图表上方 -->
+        <div v-if="weighView === 'cockpit' && stripInfo && viewProgress" class="status-strip">
+          <span class="strip-tag" :class="stripInfo.kind">
+            {{ stripInfo.kind === 'pour' ? '注水' : stripInfo.kind === 'pause' ? '停顿' : stripInfo.kind === 'gap' ? '间隙' : '已完成' }}
+          </span>
+          <strong>{{ stripInfo.label }}</strong>
+          <span class="num">{{ stripInfo.timeText }}</span>
+          <span class="strip-sep" aria-hidden="true"></span>
+          <span class="num">实际 {{ session.waterG.toFixed(1) }}g / 目标 {{ viewProgress.targetG.toFixed(1) }}g</span>
+          <span class="strip-delta num" :class="stripInfo.deltaClass">{{ stripInfo.deltaText }}</span>
+        </div>
+
+        <BrewChart
+          :samples="session.session.samples"
+          :target-curve="chartTargetCurve"
+          :steps="chartSteps"
+          :live="session.running"
+          :current-step="session.planProgress?.current ?? null"
+          :height="chartHeight"
+          :show-flow="showFlow"
+        />
       </div>
 
-      <div v-if="!chartPlan" class="chart-empty">
-        <p>选择计划后这里会显示计划目标曲线</p>
+      <PlanStepsGrid
+        v-if="weighView === 'guide' && viewProgress"
+        :steps="viewSteps"
+        :samples="session.session.samples"
+        :current="viewProgress.current"
+        :done="viewProgress.done"
+        :elapsed-s="viewElapsedS"
+      />
+
+      <PlanCockpitPanels
+        v-else-if="weighView === 'cockpit' && viewProgress"
+        :steps="viewSteps"
+        :samples="session.session.samples"
+        :current="viewProgress.current"
+        :next="viewProgress.next"
+        :done="viewProgress.done"
+        :elapsed-s="viewElapsedS"
+        :water-g="session.waterG"
+        :target-g="viewProgress.targetG"
+        :delta-g="viewProgress.deltaG"
+        :flow-gps="device.smoothedFlowGps"
+      />
+
+      <!-- 自由冲煮（未选计划）：曲线为唯一主角 + 轻量摘要 -->
+      <div v-if="!chartPlan" class="free-strip">
+        <div class="free-kpis num">
+          <span>累计注水<strong>{{ session.waterG.toFixed(1) }} g</strong></span>
+          <span>平均流速<strong>{{ session.session.avgFlow.toFixed(1) }} g/s</strong></span>
+          <span>粉水比<strong>{{ ratioText }}</strong></span>
+        </div>
+        <p v-if="!session.session.samples.length" class="free-hint">开始计时后，这里会实时记录注水与流速曲线</p>
       </div>
     </section>
   </div>
@@ -1256,7 +1423,7 @@ const fmtStep = (s: { label?: string; type: string; startS: number; endS: number
 .chart-pane {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 14px;
   background: rgba(22, 22, 22, 0.4);
 }
 
@@ -1264,6 +1431,15 @@ const fmtStep = (s: { label?: string; type: string; startS: number; endS: number
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.chart-head-left {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
 }
 
 .chart-title {
@@ -1271,14 +1447,86 @@ const fmtStep = (s: { label?: string; type: string; startS: number; endS: number
   letter-spacing: 0.2em;
   color: var(--tx-mute);
   text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.chart-sub {
+  font-size: 12px;
+  color: var(--tx-faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 三视图切换器 */
+.view-switcher {
+  display: inline-flex;
+  gap: 2px;
+  padding: 3px;
+  background: var(--bg-soft);
+  border: 1px solid var(--bd);
+  border-radius: 7px;
+}
+
+.view-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 11px;
+  border-radius: 5px;
+  font-size: 12px;
+  color: var(--tx-mute);
+  white-space: nowrap;
+  transition: background 0.15s, color 0.15s;
+}
+
+.view-tab:hover {
+  color: var(--tx);
+}
+
+.view-tab.on {
+  background: rgba(200, 169, 110, 0.14);
+  color: var(--ac-bright);
+  box-shadow: inset 0 0 0 1px rgba(200, 169, 110, 0.36);
+}
+
+.view-tab:focus-visible {
+  outline: 2px solid var(--ac);
+  outline-offset: 1px;
+}
+
+/* 图表卡 */
+.chart-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px 10px;
+  background: var(--bg-soft);
+  border: 1px solid var(--bd);
+  border-radius: 8px;
+}
+
+.chart-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.chart-toolbar .chart-legend:first-child {
+  margin-right: auto;
 }
 
 .chart-legend {
   font-size: 11px;
   color: var(--tx-mute);
-  display: flex;
+  display: inline-flex;
   align-items: center;
   gap: 6px;
+}
+
+.chart-legend.mute-legend {
+  color: var(--tx-faint);
 }
 
 .dash-sample {
@@ -1287,58 +1535,130 @@ const fmtStep = (s: { label?: string; type: string; startS: number; endS: number
   border-top: 2px dashed rgba(200, 169, 110, 0.55);
 }
 
-.chart-empty {
-  display: grid;
-  place-items: center;
-  color: var(--tx-faint);
-  font-size: 13px;
-  flex: 1;
+.flow-sample {
+  width: 16px;
+  height: 2px;
+  border-radius: 1px;
+  background: rgba(122, 207, 224, 0.7);
 }
 
-/* 计划进度卡 */
-.plan-progress {
-  border: 1px solid var(--bd);
-  border-radius: 4px;
-  background: var(--bg-soft);
-  padding: 14px 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+.flow-toggle {
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--bd-strong);
+  font-size: 11px;
+  color: var(--tx-mute);
+  transition: border-color 0.15s, color 0.15s, background 0.15s;
 }
 
-.pp-row {
+.flow-toggle.on {
+  border-color: rgba(122, 207, 224, 0.55);
+  background: rgba(122, 207, 224, 0.12);
+  color: var(--info);
+}
+
+.flow-toggle:focus-visible {
+  outline: 2px solid var(--ac);
+  outline-offset: 1px;
+}
+
+/* 驾驶舱状态条 */
+.status-strip {
   display: flex;
+  align-items: center;
   gap: 12px;
-  align-items: baseline;
-  font-size: 13px;
-}
-
-.pp-label {
-  color: var(--tx-mute);
-  min-width: 72px;
+  flex-wrap: wrap;
+  padding: 7px 12px;
+  border-radius: 6px;
+  background: var(--bg-raise);
+  border: 1px solid var(--bd);
   font-size: 12px;
+  color: var(--tx-2);
 }
 
-.pp-value {
-  color: var(--tx);
+.strip-tag {
+  display: inline-flex;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  background: rgba(200, 169, 110, 0.14);
+  color: var(--ac-bright);
 }
 
-.pp-value.mute {
-  color: var(--tx-mute);
+.strip-tag.pause,
+.strip-tag.gap {
+  background: rgba(122, 207, 224, 0.13);
+  color: var(--info);
 }
 
-.pp-value.ok-text {
+.strip-tag.done {
+  background: rgba(94, 196, 122, 0.14);
   color: var(--ok);
 }
 
-.delta-pos {
-  color: var(--warn);
-  font-size: 12px;
+.status-strip strong {
+  font-weight: 500;
+  color: var(--tx);
 }
 
-.delta-neg {
+.strip-sep {
+  width: 1px;
+  height: 14px;
+  background: var(--bd-strong);
+}
+
+.strip-delta {
+  padding: 2px 7px;
+  border-radius: 4px;
+  font-size: 11px;
+}
+
+.strip-delta.ok {
+  background: rgba(94, 196, 122, 0.14);
+  color: var(--ok);
+}
+
+.strip-delta.pos {
+  background: rgba(224, 168, 68, 0.14);
+  color: var(--warn);
+}
+
+.strip-delta.neg {
+  background: rgba(122, 207, 224, 0.13);
   color: var(--info);
+}
+
+/* 自由冲煮摘要 */
+.free-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 16px;
+  background: var(--bg-soft);
+  border: 1px solid var(--bd);
+  border-radius: 8px;
+}
+
+.free-kpis {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  flex-wrap: wrap;
   font-size: 12px;
+  color: var(--tx-mute);
+}
+
+.free-kpis strong {
+  margin-left: 4px;
+  font-weight: 500;
+  color: var(--tx);
+}
+
+.free-hint {
+  margin: 0;
+  font-size: 12px;
+  color: var(--tx-faint);
 }
 
 /* 通用按钮 */

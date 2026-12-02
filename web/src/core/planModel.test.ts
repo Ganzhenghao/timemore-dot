@@ -3,13 +3,18 @@ import {
   defaultPlan,
   effectiveSteps,
   formatClock,
+  idealFlowGps,
   planDurationS,
   scaleFor,
   scaledSteps,
   stepAt,
+  stepGaps,
+  stepIncG,
+  stepLevelG,
   targetAt,
   targetCurve,
   validateSteps,
+  weightAt,
   type PlanStep,
 } from './planModel'
 
@@ -89,6 +94,69 @@ describe('stepAt', () => {
     const r = stepAt(steps, 140)
     expect(r.done).toBe(true)
     expect(r.next).toBeNull()
+  })
+})
+
+describe('视图助手 stepIncG / idealFlowGps / stepGaps / weightAt', () => {
+  const steps = defaultPlan().steps
+
+  it('stepIncG：首段为目标本身，后续段为与上一注水目标之差', () => {
+    expect(stepIncG(steps, steps[0])).toBe(45) // 45 - 0
+    expect(stepIncG(steps, steps[2])).toBe(75) // 120 - 45
+    expect(stepIncG(steps, steps[4])).toBe(120) // 240 - 120
+    expect(stepIncG(steps, steps[1])).toBe(0) // 停顿为 0
+  })
+
+  it('stepIncG：未知步骤返回 0', () => {
+    expect(stepIncG(steps, { type: 'pour', startS: 999, endS: 1000, targetG: 500 })).toBe(0)
+  })
+
+  it('idealFlowGps：段注水量 / 段时长', () => {
+    expect(idealFlowGps(steps, steps[0])).toBeCloseTo(4.5, 10) // 45g / 10s
+    expect(idealFlowGps(steps, steps[4])).toBeCloseTo(8, 10) // 120g / 15s
+    expect(idealFlowGps(steps, steps[1])).toBe(0)
+  })
+
+  it('stepGaps：默认计划只有 70-105s 自然下滤间隙', () => {
+    const gaps = stepGaps(steps)
+    expect(gaps).toEqual([{ startS: 70, endS: 105 }])
+  })
+
+  it('stepGaps：计划开始前与步骤间的空档都计入', () => {
+    const gaps = stepGaps([
+      { type: 'pour', startS: 5, endS: 10, targetG: 30 },
+      { type: 'pour', startS: 20, endS: 30, targetG: 60 },
+    ])
+    expect(gaps).toEqual([
+      { startS: 0, endS: 5 },
+      { startS: 10, endS: 20 },
+    ])
+  })
+
+  it('stepLevelG：步骤开始时的累计水位（停顿回看上一注水目标）', () => {
+    expect(stepLevelG(steps, steps[0])).toBe(0)
+    expect(stepLevelG(steps, steps[1])).toBe(45) // 闷蒸维持 45g
+    expect(stepLevelG(steps, steps[2])).toBe(45)
+    expect(stepLevelG(steps, steps[3])).toBe(120)
+    expect(stepLevelG(steps, steps[5])).toBe(240)
+    // 未知步骤返回计划最终水位
+    expect(stepLevelG(steps, { type: 'pause', startS: 999, endS: 1000 })).toBe(240)
+  })
+
+  it('weightAt：命中样本时间点及区间插值边界', () => {
+    const samples = [
+      { t: 0, w: 0 },
+      { t: 1000, w: 10.5 },
+      { t: 2000, w: 20.2 },
+    ]
+    expect(weightAt([], 500)).toBeNull()
+    expect(weightAt(samples, -1)).toBeNull()
+    expect(weightAt(samples, 0)).toBe(0)
+    expect(weightAt(samples, 999)).toBe(0) // 落在首样本后取 floor
+    expect(weightAt(samples, 1000)).toBe(10.5)
+    expect(weightAt(samples, 1500)).toBe(10.5)
+    expect(weightAt(samples, 2000)).toBe(20.2)
+    expect(weightAt(samples, 99999)).toBe(20.2) // 超出后取最后一个
   })
 })
 

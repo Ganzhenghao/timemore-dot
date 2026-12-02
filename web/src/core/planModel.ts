@@ -131,6 +131,62 @@ export function targetAt(steps: PlanStep[], tS: number): number {
   return curve[curve.length - 1]!.wG
 }
 
+/** 注水步骤的段注水量 g（该目标与上一注水目标之差；停顿或未知步骤为 0） */
+export function stepIncG(steps: PlanStep[], step: PlanStep): number {
+  if (step.type !== 'pour') return 0
+  let prev = 0
+  for (const s of steps) {
+    if (s.type !== 'pour' || s.targetG == null) continue
+    if (s === step) return Math.max(0, s.targetG - prev)
+    prev = s.targetG
+  }
+  return 0
+}
+
+/** 步骤开始时的累计注水目标 g（停顿步骤无自身目标，展示需回看上一注水目标） */
+export function stepLevelG(steps: PlanStep[], step: PlanStep): number {
+  let level = 0
+  for (const s of steps) {
+    if (s === step) return level
+    if (s.type === 'pour' && s.targetG != null) level = s.targetG
+  }
+  return level
+}
+
+/** 注水步骤的建议平均流速 g/s（段注水量 / 段时长） */
+export function idealFlowGps(steps: PlanStep[], step: PlanStep): number {
+  if (step.type !== 'pour') return 0
+  const durS = step.endS - step.startS
+  return durS > 0 ? stepIncG(steps, step) / durS : 0
+}
+
+/** 步骤之间的空档区间（含计划开始前的空档），用于图表底色与时间轴 */
+export function stepGaps(steps: PlanStep[]): { startS: number; endS: number }[] {
+  const gaps: { startS: number; endS: number }[] = []
+  let prevEnd = 0
+  for (const s of steps) {
+    if (s.startS > prevEnd) gaps.push({ startS: prevEnd, endS: s.startS })
+    prevEnd = Math.max(prevEnd, s.endS)
+  }
+  return gaps
+}
+
+/**
+ * 二分查找：tMs 及之前最近一个样本的重量 g。
+ * 无样本或 tMs 早于首个样本时返回 null（供阶段复盘取「该时刻实际注水量」）。
+ */
+export function weightAt(samples: { t: number; w: number }[], tMs: number): number | null {
+  if (!samples.length || tMs < samples[0]!.t) return null
+  let lo = 0
+  let hi = samples.length - 1
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1
+    if (samples[mid]!.t <= tMs) lo = mid
+    else hi = mid - 1
+  }
+  return samples[lo]!.w
+}
+
 /** 定位当前与下一步骤；tS 超出计划范围时 current 为 null、done 为 true */
 export function stepAt(
   steps: PlanStep[],
