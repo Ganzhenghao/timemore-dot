@@ -6,6 +6,7 @@ import { computed, onScopeDispose, reactive, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
 import { BrewSession, type BrewMeta } from '../core/brewSession'
 import { effectiveSteps, stepAt, targetAt, type BrewPlan, type PlanStep } from '../core/planModel'
+import { pushRecentBean, RECENT_BEANS_STORAGE_KEY } from '../core/pourConfig'
 import { api } from '../api/client'
 import { useDeviceStore } from './device'
 import { usePlansStore } from './plans'
@@ -28,6 +29,23 @@ export const useSessionStore = defineStore('session', () => {
   const selectedPlanId = ref<number | null>(null)
   const armingCountdown = ref(0)
   const brewMeta = reactive<BrewMeta>(loadBrewMeta())
+  const recentBeans = ref<string[]>(loadRecentBeans())
+
+  function loadRecentBeans(): string[] {
+    try {
+      const raw = JSON.parse(localStorage.getItem(RECENT_BEANS_STORAGE_KEY) || '[]')
+      if (!Array.isArray(raw)) return []
+      return raw.filter((v): v is string => typeof v === 'string' && v.trim().length > 0).slice(0, 5)
+    } catch {
+      return []
+    }
+  }
+
+  function recordRecentBean(rawBean: string): void {
+    const next = pushRecentBean(recentBeans.value, rawBean, 5)
+    recentBeans.value = next
+    localStorage.setItem(RECENT_BEANS_STORAGE_KEY, JSON.stringify(next))
+  }
 
   function loadBrewMeta(): BrewMeta {
     try {
@@ -259,6 +277,7 @@ export const useSessionStore = defineStore('session', () => {
         brewMeta,
       )
       await api.recordSave(payload)
+      if (brewMeta.beanName.trim()) recordRecentBean(brewMeta.beanName)
       toast.push('冲煮记录已保存', 'ok')
     } catch (e) {
       toast.push(`保存失败: ${(e as Error).message}`, 'err')
@@ -271,6 +290,8 @@ export const useSessionStore = defineStore('session', () => {
     scaleTarget,
     selectedPlanId,
     brewMeta,
+    recentBeans,
+    recordRecentBean,
     armingCountdown,
     armingRemainMs,
     elapsedMs,

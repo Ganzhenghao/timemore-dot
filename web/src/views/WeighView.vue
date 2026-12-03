@@ -3,7 +3,7 @@
  * 称量视图：标准模式（称重/去皮）与手冲模式（计时/流速/粉水比/曲线/计划执行）。
  * 双击空格开始计时（输入框等可编辑元素聚焦时忽略）。
  */
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useDeviceStore } from '../stores/device'
 import { useSessionStore, SPACE_DOUBLE_TAP_MS } from '../stores/session'
@@ -17,6 +17,9 @@ import PlanCueCard from '../components/PlanCueCard.vue'
 import PlanStepsGrid from '../components/PlanStepsGrid.vue'
 import PlanCockpitPanels from '../components/PlanCockpitPanels.vue'
 import PlanFocusHero from '../components/PlanFocusHero.vue'
+import PourRecipeCard from '../components/PourRecipeCard.vue'
+import PourConfigForm from '../components/PourConfigForm.vue'
+import PourConfigDrawer from '../components/PourConfigDrawer.vue'
 import type { ScaleSimulator } from '../ble/simulator'
 import { ScaleConnectError } from '../ble/scaleClient'
 import {
@@ -27,6 +30,11 @@ import {
   stepAt,
   targetCurve,
 } from '../core/planModel'
+import {
+  POUR_CONFIG_MODE_STORAGE_KEY,
+  parsePourConfigMode,
+  type PourConfigMode,
+} from '../core/pourConfig'
 
 const device = useDeviceStore()
 const session = useSessionStore()
@@ -46,6 +54,7 @@ const { mode } = storeToRefs(useModeStore())
 let lastSpaceAt = 0
 function onKeydown(e: KeyboardEvent): void {
   if (e.code !== 'Space') return
+  if (drawerOpen.value) return
   const t = e.target as HTMLElement
   if (t.closest('input, textarea, select, [contenteditable], [role="switch"]')) return
   const now = Date.now()
@@ -158,88 +167,61 @@ const weightClass = computed(() => {
   return ''
 })
 
-// ── 冲煮配方 / 主按钮 ─────────────────────────────────────────────────
-interface PlanSegment {
-  type: 'pour' | 'pause'
-  startS: number
-  endS: number
-  label?: string
-  targetG?: number
-}
-
+// ── 冲煮配方配置（方案 A 轻抽屉 / 方案 B 双态工作台可切换） ────────────
 const autoHintOpen = ref(false)
-const metaOpen = ref(false)
-const metaSummary = computed(() => {
-  const m = session.brewMeta
-  const parts = [
-    m.beanName.trim(),
-    m.grindSetting.trim(),
-    m.waterTemp != null ? `${m.waterTemp}°C` : '',
-    m.dripper.trim(),
-  ].filter(Boolean)
-  return parts.length ? parts.join(' · ') : '豆名 · 研磨 · 水温 · 滤杯'
-})
-function onWaterTempInput(e: Event): void {
-  const raw = (e.target as HTMLInputElement).value.trim()
-  if (!raw) {
-    session.brewMeta.waterTemp = null
-    return
-  }
-  const n = Number(raw)
-  if (Number.isFinite(n) && n >= 0 && n <= 100) session.brewMeta.waterTemp = Math.round(n * 10) / 10
-}
+const pourConfigMode = ref<PourConfigMode>(
+  parsePourConfigMode(localStorage.getItem(POUR_CONFIG_MODE_STORAGE_KEY)),
+)
+const drawerOpen = ref(false)
+const stageSubTab = ref<'config' | 'curve'>('config')
+
 const canEditRecipe = computed(() => {
   const st = session.session.state
   return st === 'idle' || st === 'stopped'
 })
 const brewActive = computed(() => session.running || session.paused)
-const coffeeText = computed(() => (session.coffeeWeight == null ? '' : session.coffeeWeight.toFixed(1)))
 
-/** 选中计划的时间轴：把步骤之间的空档补成停顿，保证分段条连续 */
-const planBar = computed(() => {
-  const plan = session.selectedPlan
-  const steps = session.selectedSteps
-  if (!plan || steps.length === 0) return null
-  const totalS = planDurationS(steps)
-  if (totalS <= 0) return null
-
-  const segs: PlanSegment[] = []
-  let t = 0
-  for (const s of steps) {
-    if (s.startS > t) segs.push({ type: 'pause', startS: t, endS: s.startS })
-    const start = Math.max(t, s.startS)
-    if (s.endS > start) {
-      segs.push({ type: s.type, startS: start, endS: s.endS, label: s.label, targetG: s.targetG })
-    }
-    t = Math.max(t, s.endS)
+function setPourConfigMode(modeKey: PourConfigMode): void {
+  pourConfigMode.value = modeKey
+  localStorage.setItem(POUR_CONFIG_MODE_STORAGE_KEY, modeKey)
+  if (modeKey === 'stage') {
+    drawerOpen.value = false
+    if (canEditRecipe.value) stageSubTab.value = 'config'
   }
+}
 
-  const pours = steps.filter((s) => s.type === 'pour').length
-  const targetG = [...steps].reverse().find((s) => s.type === 'pour')?.targetG ?? 0
-  return { totalS, pours, targetG, segs }
-})
-const planSegments = computed(() => planBar.value?.segs ?? [])
-const planPours = computed(() => planBar.value?.pours ?? 0)
-const planTargetG = computed(() => planBar.value?.targetG ?? 0)
-const planTotalText = computed(() => (planBar.value ? formatClock(planBar.value.totalS) : ''))
-const planMetaLeft = computed(() => {
-  const bar = planBar.value
-  const plan = session.selectedPlan
-  if (!bar || !plan) return '自由冲煮 · 仅计时'
-  const base = `${planPours.value} 段注水`
-  if (!session.scaleTarget) return base
-  if (plan.coffeeWeight == null || plan.coffeeWeight <= 0) return `${base} · 计划未设粉量`
-  if (session.coffeeWeight == null || session.coffeeWeight <= 0) return `${base} · 设粉量后按比例换算`
-  const sc = scaleFor(plan, session.coffeeWeight, true)
-  if (sc != null && Math.abs(sc - 1) > 1e-6) return `${base} · 按 ${session.coffeeWeight}g 换算`
-  return base
-})
-const planBarLabel = computed(() => {
-  const bar = planBar.value
-  const plan = session.selectedPlan
-  if (!bar || !plan) return '自由冲煮'
-  return `${plan.name}：${bar.pours} 段注水，目标 ${bar.targetG} 克，总时长 ${formatClock(bar.totalS)}`
-})
+function openRecipeConfig(): void {
+  if (!canEditRecipe.value) return
+  if (pourConfigMode.value === 'drawer') {
+    drawerOpen.value = true
+  } else {
+    stageSubTab.value = 'config'
+  }
+}
+
+function onUpdateCoffee(weight: number | null): void {
+  if (weight == null) session.clearCoffee()
+  else session.updateCoffee(weight)
+}
+
+// 进入预备/冲煮时自动收起抽屉；刚停止且有采样时停在曲线复盘，避免跳走打断查看
+watch(
+  () => session.session.state,
+  (st, prev) => {
+    if (st === 'arming' || st === 'armed' || st === 'running' || st === 'paused') {
+      drawerOpen.value = false
+    } else if (st === 'stopped' && (prev === 'running' || prev === 'paused') && session.session.samples.length > 0) {
+      stageSubTab.value = 'curve'
+    } else if (st === 'idle') {
+      stageSubTab.value = 'config'
+    }
+  },
+)
+
+/** 方案 B 备冲态：右栏是否处于双态准备台头部（可自由在配方配置与曲线预览之间切换） */
+const showStageHeader = computed(() => pourConfigMode.value === 'stage' && canEditRecipe.value)
+/** 方案 B 当前右栏主区域是否显示宽屏配方配置面板 */
+const showStageConfig = computed(() => showStageHeader.value && stageSubTab.value === 'config')
 
 /** 只有当前冲煮确实绑定了选中的计划时才画进度，避免手动开始也显示计划进度 */
 const planBound = computed(() => {
@@ -251,21 +233,6 @@ const planProgressActive = computed(
   () => planBound.value && (session.running || session.paused || session.stopped),
 )
 const planElapsedS = computed(() => (planProgressActive.value ? session.elapsedMs / 1000 : 0))
-const playheadPct = computed(() => {
-  const bar = planBar.value
-  if (!bar || !planProgressActive.value) return 0
-  return Math.min(planElapsedS.value / bar.totalS, 1) * 100
-})
-
-function segDone(seg: PlanSegment): boolean {
-  return planProgressActive.value && seg.endS <= planElapsedS.value
-}
-
-function segTitle(seg: PlanSegment): string {
-  const kind = seg.type === 'pour' ? '注水' : '停顿'
-  const range = `${formatClock(seg.startS)}–${formatClock(seg.endS)}`
-  return seg.targetG != null ? `${kind} ${range} → ${seg.targetG} g` : `${kind} ${range}`
-}
 
 const armProgress = computed(() => {
   if (!session.arming) return 1
@@ -293,18 +260,6 @@ const primarySub = computed(() => {
   if (plan) return session.autoStart ? `${plan.name} · 3 秒后待注水` : `${plan.name} · 立即计时`
   return session.autoStart ? '3 秒后待注水' : '立即开始 · 双击空格亦可'
 })
-
-/** 手动改粉量只更新数值；去皮发生在「设为当前重量」 */
-function onCoffeeChange(e: Event): void {
-  const input = e.target as HTMLInputElement
-  const v = Number(input.value)
-  if (!Number.isFinite(v) || v <= 0) {
-    session.clearCoffee()
-    input.value = ''
-    return
-  }
-  session.updateCoffee(v)
-}
 
 const ratioText = computed(() => {
   const r = session.ratio
@@ -494,137 +449,22 @@ const stripInfo = computed(() => {
           </div>
         </div>
 
-        <!-- 冲煮配方 -->
-        <div class="recipe-card">
-          <div class="recipe-head"><span class="recipe-title">冲煮配方</span></div>
-
-          <div class="r-row">
-            <span class="r-label">咖啡粉</span>
-            <div v-if="session.coffeeWeight != null" class="dose-field">
-              <input
-                id="coffee-input"
-                class="dose-input num"
-                type="text"
-                inputmode="decimal"
-                :value="coffeeText"
-                aria-label="咖啡粉克重"
-                autocomplete="off"
-                @change="onCoffeeChange"
-              />
-              <span class="dose-unit">g</span>
-              <button class="icon-btn" type="button" aria-label="清除咖啡粉克重" @click="session.clearCoffee()">
-                <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" aria-hidden="true"><path d="M3 3l6 6M9 3l-6 6" /></svg>
-              </button>
-            </div>
-            <button v-else class="dose-set" type="button" :disabled="!canEditRecipe" @click="session.setCoffee()">
-              <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><path d="M6 2v8M2 6h8" /></svg>
-              设为当前重量
-            </button>
-          </div>
-
-          <div class="r-row">
-            <span class="r-label">计划</span>
-            <div class="select-wrap">
-              <select
-                v-model="session.selectedPlanId"
-                class="plan-select"
-                :disabled="!canEditRecipe"
-                aria-label="冲煮计划"
-              >
-                <option :value="null">不使用计划</option>
-                <option v-for="p in plans.list" :key="p.id" :value="p.id">{{ p.name }}</option>
-              </select>
-              <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 4.5 6 8l3.5-3.5" /></svg>
-            </div>
-          </div>
-
-          <div class="r-row scale-row">
-            <span class="r-label">动态换算</span>
-            <ToggleSwitch v-model="session.scaleTarget" label="按实际粉量换算注水目标" />
-          </div>
-
-          <div class="meta-block">
-            <button
-              class="meta-toggle"
-              type="button"
-              :aria-expanded="metaOpen"
-              @click="metaOpen = !metaOpen"
-            >
-              <span class="r-label">参数</span>
-              <span class="meta-summary" :class="{ filled: metaSummary !== '豆名 · 研磨 · 水温 · 滤杯' }">{{ metaSummary }}</span>
-              <svg
-                class="meta-chev"
-                :class="{ open: metaOpen }"
-                width="10"
-                height="10"
-                viewBox="0 0 12 12"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="1.4"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                aria-hidden="true"
-              >
-                <path d="M2.5 4.5 6 8l3.5-3.5" />
-              </svg>
-            </button>
-            <div v-if="metaOpen" class="meta-grid">
-              <input
-                v-model="session.brewMeta.beanName"
-                class="meta-input"
-                type="text"
-                maxlength="64"
-                placeholder="咖啡豆名"
-                aria-label="咖啡豆名"
-                :disabled="!canEditRecipe"
-              />
-              <input
-                v-model="session.brewMeta.grindSetting"
-                class="meta-input"
-                type="text"
-                maxlength="32"
-                placeholder="研磨度（如 C40 24格）"
-                aria-label="研磨度"
-                :disabled="!canEditRecipe"
-              />
-              <input
-                class="meta-input num"
-                type="text"
-                inputmode="decimal"
-                :value="session.brewMeta.waterTemp ?? ''"
-                placeholder="水温 °C（如 92）"
-                aria-label="水温"
-                :disabled="!canEditRecipe"
-                @change="onWaterTempInput"
-              />
-              <input
-                v-model="session.brewMeta.dripper"
-                class="meta-input"
-                type="text"
-                maxlength="32"
-                placeholder="滤杯（如 V60）"
-                aria-label="滤杯"
-                :disabled="!canEditRecipe"
-              />
-            </div>
-          </div>
-
-          <div v-if="planBar" class="plan-bar" :class="{ active: planProgressActive }" role="img" :aria-label="planBarLabel">
-            <span
-              v-for="(seg, i) in planSegments"
-              :key="i"
-              class="seg"
-              :class="[seg.type, { done: segDone(seg) }]"
-              :style="{ flexGrow: seg.endS - seg.startS }"
-              :title="segTitle(seg)"
-            ></span>
-            <span class="playhead" :style="{ left: `${playheadPct}%` }" aria-hidden="true"></span>
-          </div>
-          <div class="plan-meta">
-            <span>{{ planMetaLeft }}</span>
-            <span v-if="planBar" class="num">目标 <strong>{{ planTargetG }} g</strong> · {{ planTotalText }}</span>
-          </div>
-        </div>
+        <!-- 冲煮配方摘要卡（支持方案 A 轻抽屉 / 方案 B 双态工作台即时切换） -->
+        <PourRecipeCard
+          :config-mode="pourConfigMode"
+          :plan="session.selectedPlan"
+          :steps="session.selectedSteps"
+          :coffee-weight="session.coffeeWeight"
+          :scale-target="session.scaleTarget"
+          :brew-meta="session.brewMeta"
+          :can-edit="canEditRecipe"
+          :progress-active="planProgressActive"
+          :elapsed-s="planElapsedS"
+          :live-weight-g="device.displayWeightG"
+          @update:config-mode="setPourConfigMode"
+          @open-config="openRecipeConfig"
+          @weigh-coffee="session.setCoffee()"
+        />
 
         <!-- 主操作：绑定选中计划后预备；运行中暂停，预备中取消 -->
         <button
@@ -683,140 +523,217 @@ const stripInfo = computed(() => {
       </div>
     </section>
 
-    <!-- 右栏：曲线 + 三视图计划执行面板（仅手冲，布局可切换） -->
-    <section v-if="mode === 'pour'" class="pane chart-pane" aria-label="冲煮曲线">
-      <div class="chart-head">
-        <div class="chart-head-left">
-          <span class="chart-title">冲煮曲线</span>
-          <span class="chart-sub">{{ chartHeadSub }}</span>
-        </div>
-        <div v-if="chartPlan" class="view-switcher" role="tablist" aria-label="右侧视图模式">
-          <button
-            v-for="v in WEIGH_VIEW_MODES"
-            :key="v.key"
-            type="button"
-            role="tab"
-            class="view-tab"
-            :class="{ on: weighView === v.key }"
-            :aria-selected="weighView === v.key"
-            @click="setWeighView(v.key)"
-          >
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path :d="v.icon" />
-            </svg>
-            {{ v.label }}
-          </button>
-        </div>
-      </div>
-
-      <!-- 手冲专注：大字提词置顶，曲线退居辅助 -->
-      <PlanFocusHero
-        v-if="weighView === 'focus' && viewProgress"
-        :steps="viewSteps"
-        :current="viewProgress.current"
-        :next="viewProgress.next"
-        :done="viewProgress.done"
-        :elapsed-s="viewElapsedS"
-        :water-g="session.waterG"
-        :target-g="viewProgress.targetG"
-        :delta-g="viewProgress.deltaG"
-        :total-s="viewProgress.totalS"
-      />
-
-      <!-- 提词导览：执行提词卡置顶 -->
-      <PlanCueCard
-        v-else-if="weighView === 'guide' && viewProgress"
-        :steps="viewSteps"
-        :current="viewProgress.current"
-        :next="viewProgress.next"
-        :done="viewProgress.done"
-        :elapsed-s="viewElapsedS"
-        :water-g="session.waterG"
-        :target-g="viewProgress.targetG"
-        :delta-g="viewProgress.deltaG"
-        :total-s="viewProgress.totalS"
-      />
-
-      <div class="chart-card">
-        <div class="chart-toolbar">
-          <span v-if="chartTargetCurve" class="chart-legend">
-            <span class="dash-sample" aria-hidden="true"></span>{{ chartLegendText }}
-          </span>
-          <span v-else class="chart-legend mute-legend">实际注水 · 实线</span>
-          <span v-if="showFlow" class="chart-legend">
-            <span class="flow-sample" aria-hidden="true"></span>流速 g/s
-          </span>
-          <button
-            type="button"
-            class="flow-toggle"
-            :class="{ on: audio.enabled }"
-            :aria-pressed="audio.enabled"
-            @click="toggleAudio()"
-          >阶段提示音</button>
-          <button
-            type="button"
-            class="flow-toggle"
-            :class="{ on: showFlow }"
-            :aria-pressed="showFlow"
-            @click="toggleFlow()"
-          >流速曲线</button>
+    <!-- 右栏：曲线 + 三视图计划执行面板（方案 B 备冲态为宽屏准备台，方案 A 支持右侧滑出抽屉） -->
+    <section v-if="mode === 'pour'" class="chart-pane" aria-label="冲煮工作区">
+      <div class="pane chart-scroll">
+        <!-- 方案 B 备冲态顶栏：在配方配置与目标曲线预览之间切换 -->
+        <div v-if="showStageHeader" class="stage-bar">
+          <div class="stage-bar-left">
+            <span class="stage-title">冲煮准备台</span>
+            <span class="stage-sub">开始计时后自动切换为实时冲煮曲线</span>
+          </div>
+          <div class="view-switcher" role="tablist" aria-label="准备台子视图">
+            <button
+              type="button"
+              role="tab"
+              class="view-tab"
+              :class="{ on: stageSubTab === 'config' }"
+              :aria-selected="stageSubTab === 'config'"
+              @click="stageSubTab = 'config'"
+            >
+              配方配置
+            </button>
+            <button
+              type="button"
+              role="tab"
+              class="view-tab"
+              :class="{ on: stageSubTab === 'curve' }"
+              :aria-selected="stageSubTab === 'curve'"
+              @click="stageSubTab = 'curve'"
+            >
+              {{ session.stopped && session.session.samples.length ? '曲线复盘' : '目标曲线预览' }}
+            </button>
+          </div>
         </div>
 
-        <!-- 分栏驾驶舱：状态条贴在图表上方 -->
-        <div v-if="weighView === 'cockpit' && stripInfo && viewProgress" class="status-strip">
-          <span class="strip-tag" :class="stripInfo.kind">
-            {{ stripInfo.kind === 'pour' ? '注水' : stripInfo.kind === 'pause' ? '停顿' : stripInfo.kind === 'gap' ? '间隙' : '已完成' }}
-          </span>
-          <strong>{{ stripInfo.label }}</strong>
-          <span class="num">{{ stripInfo.timeText }}</span>
-          <span class="strip-sep" aria-hidden="true"></span>
-          <span class="num">实际 {{ session.waterG.toFixed(1) }}g / 目标 {{ viewProgress.targetG.toFixed(1) }}g</span>
-          <span class="strip-delta num" :class="stripInfo.deltaClass">{{ stripInfo.deltaText }}</span>
-        </div>
-
-        <BrewChart
-          :samples="session.session.samples"
-          :target-curve="chartTargetCurve"
-          :steps="chartSteps"
-          :live="session.running"
-          :current-step="session.planProgress?.current ?? null"
-          :height="chartHeight"
-          :show-flow="showFlow"
+        <!-- 方案 B：宽屏配方配置工作台 -->
+        <PourConfigForm
+          v-if="showStageConfig"
+          layout="stage"
+          :plans="plans.list"
+          :selected-plan-id="session.selectedPlanId"
+          :coffee-weight="session.coffeeWeight"
+          :scale-target="session.scaleTarget"
+          :brew-meta="session.brewMeta"
+          :recent-beans="session.recentBeans"
+          :live-weight-g="device.displayWeightG"
+          :disabled="!canEditRecipe"
+          @update:selected-plan-id="(id) => (session.selectedPlanId = id)"
+          @update:scale-target="(v) => (session.scaleTarget = v)"
+          @update-coffee="onUpdateCoffee"
+          @weigh-coffee="session.setCoffee()"
+          @commit-bean="session.recordRecentBean"
         />
+
+        <!-- 常规曲线 + 三视图（方案 A 始终可见，方案 B 在曲线预览或冲煮中显示） -->
+        <template v-else>
+          <div class="chart-head">
+            <div class="chart-head-left">
+              <span class="chart-title">冲煮曲线</span>
+              <span class="chart-sub">{{ chartHeadSub }}</span>
+            </div>
+            <div v-if="chartPlan" class="view-switcher" role="tablist" aria-label="右侧视图模式">
+              <button
+                v-for="v in WEIGH_VIEW_MODES"
+                :key="v.key"
+                type="button"
+                role="tab"
+                class="view-tab"
+                :class="{ on: weighView === v.key }"
+                :aria-selected="weighView === v.key"
+                @click="setWeighView(v.key)"
+              >
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path :d="v.icon" />
+                </svg>
+                {{ v.label }}
+              </button>
+            </div>
+          </div>
+
+          <!-- 手冲专注：大字提词置顶，曲线退居辅助 -->
+          <PlanFocusHero
+            v-if="weighView === 'focus' && viewProgress"
+            :steps="viewSteps"
+            :current="viewProgress.current"
+            :next="viewProgress.next"
+            :done="viewProgress.done"
+            :elapsed-s="viewElapsedS"
+            :water-g="session.waterG"
+            :target-g="viewProgress.targetG"
+            :delta-g="viewProgress.deltaG"
+            :total-s="viewProgress.totalS"
+          />
+
+          <!-- 提词导览：执行提词卡置顶 -->
+          <PlanCueCard
+            v-else-if="weighView === 'guide' && viewProgress"
+            :steps="viewSteps"
+            :current="viewProgress.current"
+            :next="viewProgress.next"
+            :done="viewProgress.done"
+            :elapsed-s="viewElapsedS"
+            :water-g="session.waterG"
+            :target-g="viewProgress.targetG"
+            :delta-g="viewProgress.deltaG"
+            :total-s="viewProgress.totalS"
+          />
+
+          <div class="chart-card">
+            <div class="chart-toolbar">
+              <span v-if="chartTargetCurve" class="chart-legend">
+                <span class="dash-sample" aria-hidden="true"></span>{{ chartLegendText }}
+              </span>
+              <span v-else class="chart-legend mute-legend">实际注水 · 实线</span>
+              <span v-if="showFlow" class="chart-legend">
+                <span class="flow-sample" aria-hidden="true"></span>流速 g/s
+              </span>
+              <button
+                type="button"
+                class="flow-toggle"
+                :class="{ on: audio.enabled }"
+                :aria-pressed="audio.enabled"
+                @click="toggleAudio()"
+              >阶段提示音</button>
+              <button
+                type="button"
+                class="flow-toggle"
+                :class="{ on: showFlow }"
+                :aria-pressed="showFlow"
+                @click="toggleFlow()"
+              >流速曲线</button>
+            </div>
+
+            <!-- 分栏驾驶舱：状态条贴在图表上方 -->
+            <div v-if="weighView === 'cockpit' && stripInfo && viewProgress" class="status-strip">
+              <span class="strip-tag" :class="stripInfo.kind">
+                {{ stripInfo.kind === 'pour' ? '注水' : stripInfo.kind === 'pause' ? '停顿' : stripInfo.kind === 'gap' ? '间隙' : '已完成' }}
+              </span>
+              <strong>{{ stripInfo.label }}</strong>
+              <span class="num">{{ stripInfo.timeText }}</span>
+              <span class="strip-sep" aria-hidden="true"></span>
+              <span class="num">实际 {{ session.waterG.toFixed(1) }}g / 目标 {{ viewProgress.targetG.toFixed(1) }}g</span>
+              <span class="strip-delta num" :class="stripInfo.deltaClass">{{ stripInfo.deltaText }}</span>
+            </div>
+
+            <BrewChart
+              :samples="session.session.samples"
+              :target-curve="chartTargetCurve"
+              :steps="chartSteps"
+              :live="session.running"
+              :current-step="session.planProgress?.current ?? null"
+              :height="chartHeight"
+              :show-flow="showFlow"
+            />
+          </div>
+
+          <PlanStepsGrid
+            v-if="weighView === 'guide' && viewProgress"
+            :steps="viewSteps"
+            :samples="session.session.samples"
+            :current="viewProgress.current"
+            :done="viewProgress.done"
+            :elapsed-s="viewElapsedS"
+          />
+
+          <PlanCockpitPanels
+            v-else-if="weighView === 'cockpit' && viewProgress"
+            :steps="viewSteps"
+            :samples="session.session.samples"
+            :current="viewProgress.current"
+            :next="viewProgress.next"
+            :done="viewProgress.done"
+            :elapsed-s="viewElapsedS"
+            :water-g="session.waterG"
+            :target-g="viewProgress.targetG"
+            :delta-g="viewProgress.deltaG"
+            :flow-gps="device.smoothedFlowGps"
+          />
+
+          <!-- 自由冲煮（未选计划）：曲线为唯一主角 + 轻量摘要 -->
+          <div v-if="!chartPlan" class="free-strip">
+            <div class="free-kpis num">
+              <span>累计注水<strong>{{ session.waterG.toFixed(1) }} g</strong></span>
+              <span>平均流速<strong>{{ session.session.avgFlow.toFixed(1) }} g/s</strong></span>
+              <span>粉水比<strong>{{ ratioText }}</strong></span>
+            </div>
+            <p v-if="!session.session.samples.length" class="free-hint">开始计时后，这里会实时记录注水与流速曲线</p>
+          </div>
+        </template>
       </div>
 
-      <PlanStepsGrid
-        v-if="weighView === 'guide' && viewProgress"
-        :steps="viewSteps"
-        :samples="session.session.samples"
-        :current="viewProgress.current"
-        :done="viewProgress.done"
-        :elapsed-s="viewElapsedS"
-      />
-
-      <PlanCockpitPanels
-        v-else-if="weighView === 'cockpit' && viewProgress"
-        :steps="viewSteps"
-        :samples="session.session.samples"
-        :current="viewProgress.current"
-        :next="viewProgress.next"
-        :done="viewProgress.done"
-        :elapsed-s="viewElapsedS"
-        :water-g="session.waterG"
-        :target-g="viewProgress.targetG"
-        :delta-g="viewProgress.deltaG"
-        :flow-gps="device.smoothedFlowGps"
-      />
-
-      <!-- 自由冲煮（未选计划）：曲线为唯一主角 + 轻量摘要 -->
-      <div v-if="!chartPlan" class="free-strip">
-        <div class="free-kpis num">
-          <span>累计注水<strong>{{ session.waterG.toFixed(1) }} g</strong></span>
-          <span>平均流速<strong>{{ session.session.avgFlow.toFixed(1) }} g/s</strong></span>
-          <span>粉水比<strong>{{ ratioText }}</strong></span>
-        </div>
-        <p v-if="!session.session.samples.length" class="free-hint">开始计时后，这里会实时记录注水与流速曲线</p>
-      </div>
+      <!-- 方案 A：右侧滑出配置抽屉（覆盖右栏视口，左栏称量读数与预备按钮始终可见） -->
+      <PourConfigDrawer
+        :open="pourConfigMode === 'drawer' && drawerOpen"
+        @close="drawerOpen = false"
+      >
+        <PourConfigForm
+          layout="drawer"
+          :plans="plans.list"
+          :selected-plan-id="session.selectedPlanId"
+          :coffee-weight="session.coffeeWeight"
+          :scale-target="session.scaleTarget"
+          :brew-meta="session.brewMeta"
+          :recent-beans="session.recentBeans"
+          :live-weight-g="device.displayWeightG"
+          :disabled="!canEditRecipe"
+          @update:selected-plan-id="(id) => (session.selectedPlanId = id)"
+          @update:scale-target="(v) => (session.scaleTarget = v)"
+          @update-coffee="onUpdateCoffee"
+          @weigh-coffee="session.setCoffee()"
+          @commit-bean="session.recordRecentBean"
+        />
+      </PourConfigDrawer>
     </section>
   </div>
 </template>
@@ -1070,314 +987,6 @@ const stripInfo = computed(() => {
   color: var(--tx-faint);
 }
 
-/* 冲煮配方卡 */
-.recipe-card {
-  padding: 12px 14px 11px;
-  background: #121212;
-  border: 1px solid #232323;
-  border-radius: 6px;
-}
-
-.meta-block {
-  margin-top: 6px;
-  padding-top: 6px;
-  border-top: 1px solid #1e1e1e;
-}
-
-.meta-toggle {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 2px 0;
-  background: none;
-  border: 0;
-  color: var(--tx-mute);
-  cursor: pointer;
-  text-align: left;
-}
-
-.meta-summary {
-  flex: 1;
-  min-width: 0;
-  font-size: 12px;
-  color: var(--tx-faint);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.meta-summary.filled {
-  color: var(--tx-dim);
-}
-
-.meta-chev {
-  flex-shrink: 0;
-  transition: transform 0.15s ease;
-}
-
-.meta-chev.open {
-  transform: rotate(180deg);
-}
-
-.meta-grid {
-  margin-top: 8px;
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 6px;
-}
-
-.meta-input {
-  width: 100%;
-  min-width: 0;
-  padding: 5px 8px;
-  font-size: 12px;
-  color: var(--tx);
-  background: #181818;
-  border: 1px solid #2b2b2b;
-  border-radius: 4px;
-}
-
-.meta-input:focus {
-  outline: none;
-  border-color: var(--accent);
-}
-
-.meta-input:disabled {
-  opacity: 0.55;
-  cursor: not-allowed;
-}
-
-.recipe-head {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding-bottom: 8px;
-}
-
-.recipe-title {
-  font-size: 12px;
-  letter-spacing: 0.18em;
-  color: var(--tx-faint);
-  white-space: nowrap;
-}
-
-.recipe-head::after {
-  content: '';
-  flex: 1;
-  height: 1px;
-  background: #1f1f1f;
-}
-
-.r-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-height: 34px;
-}
-
-.r-label {
-  width: 50px;
-  flex: none;
-  font-size: 12px;
-  color: var(--tx-mute);
-}
-
-.dose-field {
-  display: flex;
-  align-items: baseline;
-  gap: 6px;
-  flex: 1;
-  min-width: 0;
-}
-
-.dose-input {
-  width: 72px;
-  margin-left: -6px;
-  padding: 2px 6px;
-  border: 0;
-  border-radius: 4px;
-  background: transparent;
-  font-size: 20px;
-  letter-spacing: 0.02em;
-  color: var(--tx);
-  transition: background 0.15s;
-}
-
-.dose-input:hover {
-  background: #191919;
-}
-
-.dose-input:focus-visible {
-  outline: 2px solid var(--ac);
-  outline-offset: 1px;
-}
-
-.dose-unit {
-  font-size: 12px;
-  color: var(--tx-faint);
-}
-
-.icon-btn {
-  display: grid;
-  place-items: center;
-  width: 24px;
-  height: 24px;
-  margin-left: auto;
-  border-radius: 4px;
-  color: var(--tx-faint);
-  transition: background 0.15s, color 0.15s;
-}
-
-.icon-btn:hover {
-  background: #191919;
-  color: var(--tx);
-}
-
-.dose-set {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  margin-left: -8px;
-  padding: 3px 8px;
-  border-radius: 4px;
-  font-size: 12px;
-  color: var(--ac);
-  transition: background 0.15s;
-}
-
-.dose-set:hover:not(:disabled) {
-  background: rgba(200, 169, 110, 0.08);
-}
-
-.dose-set:disabled {
-  opacity: 0.4;
-  cursor: not-allowed;
-}
-
-.select-wrap {
-  position: relative;
-  display: flex;
-  align-items: center;
-  flex: 1;
-  min-width: 0;
-}
-
-.plan-select {
-  appearance: none;
-  -webkit-appearance: none;
-  width: 100%;
-  margin-left: -6px;
-  padding: 5px 24px 5px 6px;
-  border: 0;
-  border-radius: 4px;
-  background: transparent;
-  font-size: 13px;
-  color: var(--tx);
-  cursor: pointer;
-  transition: background 0.15s;
-}
-
-.plan-select:hover:not(:disabled) {
-  background: #191919;
-}
-
-.plan-select:focus-visible {
-  outline: 2px solid var(--ac);
-  outline-offset: 1px;
-}
-
-.plan-select:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
-.plan-select:disabled + svg {
-  opacity: 0.5;
-}
-
-.select-wrap svg {
-  position: absolute;
-  right: 4px;
-  color: var(--tx-mute);
-  pointer-events: none;
-}
-
-.scale-row :deep(.switch-row) {
-  flex: 1;
-  justify-content: space-between;
-}
-
-.scale-row :deep(.switch-label) {
-  font-size: 12px;
-  color: var(--tx-2);
-}
-
-.plan-bar {
-  position: relative;
-  display: flex;
-  gap: 2px;
-  height: 6px;
-  margin-top: 10px;
-  border-radius: 3px;
-  background: #191919;
-}
-
-.seg {
-  flex: 1 1 0;
-  border-radius: 2px;
-}
-
-.seg.pour {
-  background: #6f5c3b;
-}
-
-.seg.pour.done {
-  background: var(--ac);
-}
-
-.seg.pause {
-  background: repeating-linear-gradient(135deg, #2b2b2b 0 3px, #1b1b1b 3px 5px);
-}
-
-.playhead {
-  position: absolute;
-  top: -3px;
-  left: 0;
-  display: none;
-  width: 2px;
-  height: 12px;
-  border-radius: 1px;
-  background: var(--tx);
-  box-shadow: 0 0 8px rgba(240, 236, 228, 0.45);
-  transform: translateX(-1px);
-  transition: left 0.1s linear;
-}
-
-.plan-bar.active .playhead {
-  display: block;
-}
-
-.plan-meta {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 10px;
-  margin-top: 7px;
-  font-size: 12px;
-  color: var(--tx-faint);
-}
-
-.plan-meta .num {
-  font-size: 12px;
-  color: var(--tx-mute);
-}
-
-.plan-meta strong {
-  font-weight: 400;
-  color: var(--tx-2);
-}
-
 /* 主操作 */
 .primary-action {
   position: relative;
@@ -1591,10 +1200,46 @@ const stripInfo = computed(() => {
 
 /* 右栏 */
 .chart-pane {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: rgba(22, 22, 22, 0.4);
+}
+
+.chart-scroll {
+  flex: 1;
   display: flex;
   flex-direction: column;
   gap: 14px;
-  background: rgba(22, 22, 22, 0.4);
+}
+
+.stage-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--bd);
+}
+
+.stage-bar-left {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.stage-title {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--tx);
+}
+
+.stage-sub {
+  font-size: 12px;
+  color: var(--tx-faint);
 }
 
 .chart-head {
