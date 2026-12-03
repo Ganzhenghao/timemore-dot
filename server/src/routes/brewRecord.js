@@ -2,6 +2,7 @@
  * 冲煮记录路由：分页查询、详情（含曲线 samples）、保存、更新备注评分、删除。
  */
 import { Router } from 'express'
+import { parseId, validateSteps } from './brewPlan.js'
 
 // 10Hz 一小时的上限，防异常写入
 const MAX_SAMPLES = 36_000
@@ -34,7 +35,7 @@ export function brewRecordRoutes(dbm) {
     const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : ''
     const totalRows = await dbm.db.query(`SELECT COUNT(*) AS c FROM brew_record ${whereSql}`, params)
     const rows = await dbm.db.query(
-      `SELECT id, mode, planId, startedAt, endedAt, durationMs, coffeeWeight, waterTotal, peakFlow, avgFlow, deviceName, rating, notes
+      `SELECT id, mode, planId, planName, startedAt, endedAt, durationMs, coffeeWeight, waterTotal, peakFlow, avgFlow, deviceName, rating, notes
        FROM brew_record ${whereSql} ORDER BY startedAt DESC LIMIT ? OFFSET ?`,
       [...params, size, (page - 1) * size],
     )
@@ -42,10 +43,21 @@ export function brewRecordRoutes(dbm) {
   })
 
   r.get('/brewRecord/getById/:id', async (req, res) => {
-    const rows = await dbm.db.query('SELECT * FROM brew_record WHERE id=?', [Number(req.params.id)])
+    const id = parseId(req.params.id)
+    if (id == null) return res.status(400).json({ ok: false, error: 'id 无效' })
+    const rows = await dbm.db.query('SELECT * FROM brew_record WHERE id=?', [id])
     const row = rows[0]
     if (!row) return res.status(404).json({ ok: false, error: '记录不存在' })
-    res.json({ ok: true, data: { ...row, samples: JSON.parse(row.samples ?? 'null') } })
+    // 快照 JSON 损坏时降级为 null，不让单条旧数据阻塞详情页
+    let planSnapshot = null
+    if (row.planSnapshot) {
+      try {
+        planSnapshot = JSON.parse(row.planSnapshot)
+      } catch {
+        planSnapshot = null
+      }
+    }
+    res.json({ ok: true, data: { ...row, samples: JSON.parse(row.samples ?? 'null'), planSnapshot } })
   })
 
   r.post('/brewRecord/save', async (req, res) => {
@@ -53,9 +65,14 @@ export function brewRecordRoutes(dbm) {
       const b = req.body ?? {}
       if (b.mode !== 'pour' && b.mode !== 'standard') throw new Error('mode 无效')
       const samples = validateSamples(b.samples)
+      const snapshot = validateSnapshot(b.planSnapshot)
+      const planName =
+        b.planName != null && String(b.planName).trim() !== ''
+          ? String(b.planName).trim().slice(0, 64)
+          : snapshot?.name ?? null
       const r2 = await dbm.db.execute(
-        `INSERT INTO brew_record (mode, planId, startedAt, endedAt, durationMs, coffeeWeight, waterTotal, peakFlow, avgFlow, deviceName, rating, notes, samples)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        `INSERT INTO brew_record (mode, planId, startedAt, endedAt, durationMs, coffeeWeight, waterTotal, peakFlow, avgFlow, deviceName, rating, notes, samples, planName, planSnapshot)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
         [
           b.mode,
           b.planId ? Number(b.planId) : null,
@@ -70,6 +87,8 @@ export function brewRecordRoutes(dbm) {
           b.rating != null ? Math.min(5, Math.max(1, Math.round(Number(b.rating)))) : null,
           b.notes ? String(b.notes).slice(0, 2000) : null,
           samples ? JSON.stringify(samples) : null,
+          planName,
+          snapshot ? JSON.stringify(snapshot) : null,
         ],
       )
       res.json({ ok: true, data: { id: r2.insertId } })
@@ -79,21 +98,39 @@ export function brewRecordRoutes(dbm) {
   })
 
   r.post('/brewRecord/update/:id', async (req, res) => {
+    const id = parseId(req.params.id)
+    if (id == null) return res.status(400).json({ ok: false, error: 'id 无效' })
     const b = req.body ?? {}
-    const rating = b.rating == null ? null : Math.min(5, Math.max(1, Math.round(Number(b.rating))))
-    if (rating === null && b.notes === undefined) {
-      return res.status(400).json({ ok: false, error: '没有可更新字段' })
+    // 动态拼 SET：只更新传入字段，避免单字段更新把另一字段覆盖为 null
+    const sets = []
+    const params = []
+    if (b.rating !== undefined) {
+      if (b.rating === null) {
+        sets.push('rating = NULL')
+      } else {
+        const n = Number(b.rating)
+        if (!Number.isFinite(n)) return res.status(400).json({ ok: false, error: 'rating 无效' })
+        sets.push('rating = ?')
+        params.push(Math.min(5, Math.max(1, Math.round(n))))
+      }
     }
-    await dbm.db.execute('UPDATE brew_record SET rating=?, notes=? WHERE id=?', [
-      rating,
-      b.notes !== undefined ? String(b.notes).slice(0, 2000) : null,
-      Number(req.params.id),
-    ])
+    if (b.notes !== undefined) {
+      sets.push('notes = ?')
+      params.push(String(b.notes).slice(0, 2000))
+    }
+    if (sets.length === 0) return res.status(400).json({ ok: false, error: '没有可更新字段' })
+    // 先查后改：MySQL 同值更新 affectedRows=0，不能靠 changes 判断存在性
+    const existing = await dbm.db.query('SELECT 1 FROM brew_record WHERE id=? LIMIT 1', [id])
+    if (existing.length === 0) return res.status(404).json({ ok: false, error: '记录不存在' })
+    await dbm.db.execute(`UPDATE brew_record SET ${sets.join(', ')} WHERE id=?`, [...params, id])
     res.json({ ok: true, data: {} })
   })
 
   r.post('/brewRecord/delete/:id', async (req, res) => {
-    await dbm.db.execute('DELETE FROM brew_record WHERE id=?', [Number(req.params.id)])
+    const id = parseId(req.params.id)
+    if (id == null) return res.status(400).json({ ok: false, error: 'id 无效' })
+    const r2 = await dbm.db.execute('DELETE FROM brew_record WHERE id=?', [id])
+    if (r2.changes === 0) return res.status(404).json({ ok: false, error: '记录不存在' })
     res.json({ ok: true, data: {} })
   })
 
@@ -110,7 +147,27 @@ function validateSamples(samples) {
   for (const v of t) {
     if (!Number.isFinite(v)) throw new Error('samples.t 含非数值')
   }
+  for (const v of w) {
+    if (!Number.isFinite(v)) throw new Error('samples.w 含非数值')
+  }
+  for (const v of f) {
+    if (!Number.isFinite(v)) throw new Error('samples.f 含非数值')
+  }
   return { t, w, f }
+}
+
+/** 校验计划快照（保存时刻的计划副本）：复用 brewPlan 的步骤校验，返回可 JSON 化对象 */
+function validateSnapshot(s) {
+  if (s === undefined || s === null) return null
+  if (typeof s !== 'object' || Array.isArray(s)) throw new Error('planSnapshot 格式无效')
+  const name = String(s.name ?? '').trim()
+  if (!name || name.length > 64) throw new Error('planSnapshot.name 必填（1-64 字符）')
+  return {
+    name,
+    coffeeWeight: numOrNull(s.coffeeWeight),
+    ratio: numOrNull(s.ratio),
+    steps: validateSteps(s.steps),
+  }
 }
 
 const reqNum = (v, name) => {

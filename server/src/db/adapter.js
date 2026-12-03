@@ -8,7 +8,7 @@ import { accessSync, constants, existsSync, mkdirSync } from 'node:fs'
 import path from 'node:path'
 import BetterSqlite3 from 'better-sqlite3'
 import mysql from 'mysql2/promise'
-import { ddl } from './schema.js'
+import { ddl, incrementalColumns } from './schema.js'
 import { seedDefaultPlan } from './seed.js'
 
 export class SqliteDb {
@@ -42,6 +42,7 @@ export class SqliteDb {
     this.#db.pragma('journal_mode = WAL')
     this.createdSchema = !this.#hasTable('brew_plan')
     for (const sql of ddl('sqlite')) this.#db.exec(sql)
+    await ensureIncrementalColumns(this)
   }
 
   #hasTable(name) {
@@ -87,13 +88,17 @@ export class MysqlDb {
     try {
       this.createdSchema = await this.#isTableAbsent('brew_plan')
       for (const sql of ddl('mysql')) await this.#pool.execute(sql)
+      await ensureIncrementalColumns(this)
     } catch (e) {
       throw new Error(`MySQL 初始化表结构失败（${this.describe()}）: ${e.message}`)
     }
   }
 
   async query(sql, params = []) {
-    const [rows] = await this.#pool.execute(sql, params)
+    // 用 pool.query（客户端转义）而非 execute（Prepared Statement 协议）：
+    // execute 对 LIMIT ?/OFFSET ? 传 JS number 在 MySQL 8 下报
+    // "Incorrect arguments to mysqld_stmt_execute"，分页查询不可用
+    const [rows] = await this.#pool.query(sql, params)
     return rows
   }
 
@@ -178,6 +183,25 @@ async function createDb(cfg) {
   const db = cfg.type === 'mysql' ? new MysqlDb(cfg.mysql) : new SqliteDb(cfg.sqlite.file)
   await db.init()
   return db
+}
+
+/**
+ * 旧库增量补列：CREATE TABLE IF NOT EXISTS 不会给已存在的表加新列，
+ * 按 incrementalColumns 清单检查缺失后逐条 ALTER（均为可空增量列，回滚只需忽略）。
+ */
+async function ensureIncrementalColumns(db) {
+  for (const { table, column, alter } of incrementalColumns(db.dialect)) {
+    const exists =
+      db.dialect === 'sqlite'
+        ? (await db.query(`PRAGMA table_info(${table})`)).some((c) => c.name === column)
+        : (
+            await db.query(
+              'SELECT 1 FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = ? AND column_name = ? LIMIT 1',
+              [table, column],
+            )
+          ).length > 0
+    if (!exists) await db.execute(alter)
+  }
 }
 
 /** SQLite 文件尚不存在时，检查最近的已存在父目录是否可写 */

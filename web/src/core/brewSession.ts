@@ -9,6 +9,7 @@
  *   running/paused ──stop()──> stopped
  *   stopped ──reset()──> idle（保存由调用方在 reset 前处理）
  */
+import type { BrewPlan, PlanSnapshot } from './planModel'
 
 export type SessionState = 'idle' | 'arming' | 'armed' | 'running' | 'paused' | 'stopped'
 
@@ -24,6 +25,8 @@ export interface SessionSample {
 export interface SavePayload {
   mode: 'pour'
   planId: number | null
+  planName: string | null
+  planSnapshot: PlanSnapshot | null
   startedAt: number
   endedAt: number
   durationMs: number
@@ -179,12 +182,21 @@ export class BrewSession {
     return this.flowCount > 0 ? this.flowSum / this.flowCount : 0
   }
 
-  /** 组装保存载荷（0.1g / 0.1g/s 整数数组压缩体积） */
-  buildSavePayload(deviceName: string): SavePayload {
+  /**
+   * 组装保存载荷（0.1g / 0.1g/s 整数数组压缩体积）。
+   * plan 传入保存时刻的计划，快照存原始计划（不预缩放）——
+   * 历史页用记录粉量 + effectiveSteps 即可还原当时生效的目标曲线。
+   */
+  buildSavePayload(deviceName: string, plan: BrewPlan | null | undefined = null): SavePayload {
     const durationMs = Math.round(this.accumulatedMs)
+    const snapshot: PlanSnapshot | null = plan
+      ? { name: plan.name, coffeeWeight: plan.coffeeWeight ?? null, ratio: plan.ratio ?? null, steps: plan.steps }
+      : null
     return {
       mode: 'pour',
       planId: this.planId,
+      planName: snapshot?.name ?? null,
+      planSnapshot: snapshot,
       startedAt: this.firstSampleAt,
       endedAt: this.endedAt || this.firstSampleAt + durationMs,
       durationMs,

@@ -169,3 +169,158 @@ test('记录校验：samples 数组不一致被拒', async () => {
   })
   assert.equal(r.ok, false)
 })
+
+// ── 以下用例需断言 HTTP 状态码，使用返回 { status, body } 的 raw 请求 ──
+const raw = async (url, opts) =>
+  fetch(base + url, opts).then(async (r) => ({ status: r.status, body: await r.json().catch(() => null) }))
+const postRaw = (url, body) =>
+  raw(url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: typeof body === 'string' ? body : JSON.stringify(body),
+  })
+
+test('记录更新：只传 notes 不覆盖 rating，非法 rating 被拒', async () => {
+  const rec = await post('/api/brewRecord/save', {
+    mode: 'pour',
+    startedAt: Date.now(),
+    samples: { t: [0, 1000], w: [0, 30], f: [0, 30] },
+  })
+  assert.equal(rec.ok, true)
+  const id = rec.data.id
+
+  await post(`/api/brewRecord/update/${id}`, { rating: 4 })
+  // 只传 notes：rating 应保留
+  const u2 = await post(`/api/brewRecord/update/${id}`, { notes: '只改备注' })
+  assert.equal(u2.ok, true)
+  const d = await get(`/api/brewRecord/getById/${id}`)
+  assert.equal(d.data.rating, 4)
+  assert.equal(d.data.notes, '只改备注')
+
+  // 显式传 rating: null 才清空评分
+  const u3 = await post(`/api/brewRecord/update/${id}`, { rating: null })
+  assert.equal(u3.ok, true)
+  const d2 = await get(`/api/brewRecord/getById/${id}`)
+  assert.equal(d2.data.rating, null)
+
+  // 非数字 rating 被拒
+  const bad = await postRaw(`/api/brewRecord/update/${id}`, { rating: 'abc' })
+  assert.equal(bad.status, 400)
+  assert.equal(bad.body.ok, false)
+
+  await post(`/api/brewRecord/delete/${id}`, {})
+})
+
+test('不存在资源：记录 update/delete 404、计划 save 带 id 404、计划 delete 404', async () => {
+  const miss = 99999
+  const r1 = await postRaw(`/api/brewRecord/update/${miss}`, { notes: 'x' })
+  assert.equal(r1.status, 404)
+  const r2 = await postRaw(`/api/brewRecord/delete/${miss}`, {})
+  assert.equal(r2.status, 404)
+  const r3 = await postRaw('/api/brewPlan/save', { ...PLAN, id: miss })
+  assert.equal(r3.status, 404)
+  const r4 = await postRaw(`/api/brewPlan/delete/${miss}`, {})
+  assert.equal(r4.status, 404)
+})
+
+test('路径参数 id 非数字被拒', async () => {
+  const r1 = await raw('/api/brewRecord/getById/abc')
+  assert.equal(r1.status, 400)
+  const r2 = await postRaw('/api/brewRecord/delete/abc', {})
+  assert.equal(r2.status, 400)
+  const r3 = await postRaw('/api/brewPlan/delete/abc', {})
+  assert.equal(r3.status, 400)
+})
+
+test('记录校验：samples.w / samples.f 含非数值被拒', async () => {
+  const base = { mode: 'pour', startedAt: Date.now() }
+  const r1 = await post('/api/brewRecord/save', {
+    ...base,
+    samples: { t: [0, 100], w: [0, 'x'], f: [0, 1] },
+  })
+  assert.equal(r1.ok, false)
+  const r2 = await post('/api/brewRecord/save', {
+    ...base,
+    samples: { t: [0, 100], w: [0, 1], f: [0, null] },
+  })
+  assert.equal(r2.ok, false)
+})
+
+test('计划快照：保存 → 分页含 planName → 删除计划后详情快照仍在', async () => {
+  const planSaved = await post('/api/brewPlan/save', { ...PLAN, name: '快照计划' })
+  const planId = planSaved.data.id
+  const snapshot = { name: '快照计划', coffeeWeight: 15, ratio: 16, steps: PLAN.steps }
+
+  const rec = await post('/api/brewRecord/save', {
+    mode: 'pour',
+    planId,
+    startedAt: Date.now(),
+    durationMs: 6000,
+    coffeeWeight: 15,
+    waterTotal: 240,
+    planName: '快照计划',
+    planSnapshot: snapshot,
+    samples: { t: [0, 1000, 2000], w: [0, 45, 120], f: [0, 45, 75] },
+  })
+  assert.equal(rec.ok, true)
+  const id = rec.data.id
+
+  // 分页列表带 planName，不回传快照体积
+  const page = await get('/api/brewRecord/pageQuery?page=1&size=50')
+  const row = page.data.list.find((x) => x.id === id)
+  assert.equal(row.planName, '快照计划')
+  assert.equal(row.planSnapshot, undefined)
+
+  // 详情返回已解析的快照对象
+  const detail = await get(`/api/brewRecord/getById/${id}`)
+  assert.equal(detail.data.planName, '快照计划')
+  assert.deepEqual(detail.data.planSnapshot, snapshot)
+
+  // 删除计划后快照仍保真（不依赖 brew_plan 表）
+  await post(`/api/brewPlan/delete/${planId}`, {})
+  const detail2 = await get(`/api/brewRecord/getById/${id}`)
+  assert.equal(detail2.ok, true)
+  assert.equal(detail2.data.planName, '快照计划')
+  assert.deepEqual(detail2.data.planSnapshot, snapshot)
+
+  await post(`/api/brewRecord/delete/${id}`, {})
+})
+
+test('计划快照：非法步骤被拒', async () => {
+  const r = await post('/api/brewRecord/save', {
+    mode: 'pour',
+    startedAt: Date.now(),
+    planSnapshot: {
+      name: 'x',
+      steps: [
+        { type: 'pour', startS: 0, endS: 10, targetG: 45 },
+        { type: 'pour', startS: 0, endS: 5, targetG: 20 }, // 时间重叠 + 目标不递增
+      ],
+    },
+  })
+  assert.equal(r.ok, false)
+})
+
+test('分页参数越界收敛为合法值', async () => {
+  const r = await get('/api/brewRecord/pageQuery?page=0&size=999')
+  assert.equal(r.ok, true)
+  assert.equal(r.data.page, 1)
+  assert.equal(r.data.size, 50)
+})
+
+test('非法 JSON 请求体返回 400 JSON 而非 HTML', async () => {
+  const r = await fetch(base + '/api/brewRecord/save', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: '{not-json',
+  })
+  assert.equal(r.status, 400)
+  const body = await r.json()
+  assert.equal(body.ok, false)
+})
+
+test('未匹配的 /api 路径返回 JSON 404', async () => {
+  const r = await raw('/api/nothing/here')
+  assert.equal(r.status, 404)
+  assert.equal(r.body.ok, false)
+})

@@ -28,6 +28,21 @@ export async function createApp(config = loadConfig()) {
   app.use('/api', brewPlanRoutes(dbm))
   app.use('/api', brewRecordRoutes(dbm))
 
+  // 未匹配的 /api 路径返回 JSON 404，而不是落到 SPA 回退的 index.html
+  app.use('/api', (req, res) => {
+    res.status(404).json({ ok: false, error: '接口不存在' })
+  })
+
+  // 统一错误处理：JSON 解析失败/超限 → 400；路由 async 异常（Express 5 自动转发）与 DB 错误 → 500
+  app.use((err, req, res, next) => {
+    if (res.headersSent) return next(err)
+    if (err.type === 'entity.parse.failed' || err.type === 'entity.too.large') {
+      return res.status(400).json({ ok: false, error: '请求体 JSON 无效' })
+    }
+    console.error(`[timemore-dot] 请求处理异常: ${req.method} ${req.path}`, err)
+    res.status(500).json({ ok: false, error: err.message ?? '服务器内部错误' })
+  })
+
   if (existsSync(DIST)) {
     app.use(express.static(DIST))
     // SPA 回退：非 /api 的 GET 请求返回 index.html

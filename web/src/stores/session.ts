@@ -224,7 +224,11 @@ export const useSessionStore = defineStore('session', () => {
   async function trySave(): Promise<void> {
     if (!session.isSavable()) return
     try {
-      const payload = session.buildSavePayload(device.deviceInfo.scaleName ?? device.deviceInfo.bleName ?? '')
+      // 快照保存时刻的计划副本，历史对比不随计划的后续修改/删除失真
+      const payload = session.buildSavePayload(
+        device.deviceInfo.scaleName ?? device.deviceInfo.bleName ?? '',
+        activePlan.value,
+      )
       await api.recordSave(payload)
       toast.push('冲煮记录已保存', 'ok')
     } catch (e) {

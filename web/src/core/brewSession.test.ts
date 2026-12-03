@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { BrewSession } from './brewSession'
+import type { BrewPlan } from './planModel'
 
 describe('BrewSession 手动计时', () => {
   it('开始 → 采样 → 停止 → 载荷', () => {
@@ -25,6 +26,34 @@ describe('BrewSession 手动计时', () => {
     expect(payload.samples.t).toEqual([100, 200, 300])
     expect(payload.samples.w).toEqual([0, 50, 450])
     expect(payload.samples.f).toEqual([0, 25, 40])
+    // 未绑定计划时快照为空
+    expect(payload.planName).toBeNull()
+    expect(payload.planSnapshot).toBeNull()
+  })
+
+  it('载荷携带计划快照（原始计划，不预缩放）', () => {
+    const s = new BrewSession()
+    s.planId = 7
+    s.coffeeWeight = 18 // 实际粉量与计划不同
+    s.startTimer(0)
+    s.onSample(6000, 30, 2)
+    s.stop(6000)
+    const plan: BrewPlan = {
+      name: '三段式',
+      coffeeWeight: 15,
+      ratio: 16,
+      steps: [{ type: 'pour', label: '闷蒸', startS: 0, endS: 10, targetG: 45 }],
+    }
+    const payload = s.buildSavePayload('TIMEMORE_Dot', plan)
+    expect(payload.planId).toBe(7)
+    expect(payload.planName).toBe('三段式')
+    // 快照保留计划原貌，历史页再按记录粉量换算
+    expect(payload.planSnapshot).toEqual({
+      name: '三段式',
+      coffeeWeight: 15,
+      ratio: 16,
+      steps: plan.steps,
+    })
   })
 
   it('暂停/恢复正确累积', () => {

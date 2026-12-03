@@ -28,7 +28,9 @@ const SQLITE_DDL = [
     deviceName TEXT,
     rating INTEGER,
     notes TEXT,
-    samples TEXT
+    samples TEXT,
+    planName TEXT,
+    planSnapshot TEXT
   )`,
   `CREATE INDEX IF NOT EXISTS idx_brew_record_startedAt ON brew_record(startedAt)`,
 ]
@@ -58,10 +60,32 @@ const MYSQL_DDL = [
     rating TINYINT,
     notes TEXT,
     samples MEDIUMTEXT,
+    planName VARCHAR(64),
+    planSnapshot MEDIUMTEXT,
     KEY idx_brew_record_startedAt (startedAt)
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
 ]
 
 export function ddl(dialect) {
   return dialect === 'mysql' ? MYSQL_DDL : SQLITE_DDL
+}
+
+/**
+ * 旧库增量迁移清单：建表后仍需补齐的列（新列只增不改，可空，回滚只需忽略）。
+ * MySQL 8 不支持 ADD COLUMN IF NOT EXISTS，由 adapter 先查 information_schema 再执行。
+ */
+export function incrementalColumns(dialect) {
+  const mysql = dialect === 'mysql'
+  return [
+    {
+      table: 'brew_record',
+      column: 'planName',
+      alter: `ALTER TABLE brew_record ADD COLUMN planName ${mysql ? 'VARCHAR(64)' : 'TEXT'}`,
+    },
+    {
+      table: 'brew_record',
+      column: 'planSnapshot',
+      alter: `ALTER TABLE brew_record ADD COLUMN planSnapshot ${mysql ? 'MEDIUMTEXT' : 'TEXT'}`,
+    },
+  ]
 }

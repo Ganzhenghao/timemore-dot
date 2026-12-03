@@ -16,6 +16,9 @@ export function brewPlanRoutes(dbm) {
       const plan = validatePlan(req.body)
       const now = Date.now()
       if (plan.id) {
+        // 先查后改：MySQL 同值更新 affectedRows=0，不能靠 changes 判断存在性
+        const existing = await dbm.db.query('SELECT 1 FROM brew_plan WHERE id=? LIMIT 1', [plan.id])
+        if (existing.length === 0) return res.status(404).json({ ok: false, error: '计划不存在' })
         await dbm.db.execute(
           'UPDATE brew_plan SET name=?, coffeeWeight=?, ratio=?, steps=?, updatedAt=? WHERE id=?',
           [plan.name, plan.coffeeWeight, plan.ratio, plan.stepsJson, now, plan.id],
@@ -34,7 +37,10 @@ export function brewPlanRoutes(dbm) {
   })
 
   r.post('/brewPlan/delete/:id', async (req, res) => {
-    await dbm.db.execute('DELETE FROM brew_plan WHERE id=?', [Number(req.params.id)])
+    const id = parseId(req.params.id)
+    if (id == null) return res.status(400).json({ ok: false, error: 'id 无效' })
+    const r2 = await dbm.db.execute('DELETE FROM brew_plan WHERE id=?', [id])
+    if (r2.changes === 0) return res.status(404).json({ ok: false, error: '计划不存在' })
     res.json({ ok: true, data: {} })
   })
 
@@ -52,11 +58,25 @@ function parsePlan(row) {
 export function validatePlan(body) {
   const name = String(body?.name ?? '').trim()
   if (!name || name.length > 64) throw new Error('计划名称必填（1-64 字符）')
-  const steps = body?.steps
+  const steps = validateSteps(body?.steps)
+  return {
+    id: body.id ? Number(body.id) : null,
+    name,
+    coffeeWeight: numOrNull(body.coffeeWeight),
+    ratio: numOrNull(body.ratio),
+    stepsJson: JSON.stringify(steps),
+  }
+}
+
+/**
+ * 校验并规范化步骤数组，非法时 throw（时间递增、注水目标递增）。
+ * validatePlan 与冲煮记录的计划快照（brewRecord）共用。
+ */
+export function validateSteps(steps) {
   if (!Array.isArray(steps) || steps.length === 0) throw new Error('至少需要一个步骤')
   let prevEnd = null
   let prevTarget = 0
-  for (const s of steps) {
+  return steps.map((s) => {
     if (s.type !== 'pour' && s.type !== 'pause') throw new Error(`步骤类型必须为 pour 或 pause`)
     const startS = Number(s.startS)
     const endS = Number(s.endS)
@@ -73,20 +93,20 @@ export function validatePlan(body) {
     }
     if (s.label !== undefined && String(s.label).length > 32) throw new Error('步骤标签过长')
     prevEnd = endS
-  }
-  return {
-    id: body.id ? Number(body.id) : null,
-    name,
-    coffeeWeight: numOrNull(body.coffeeWeight),
-    ratio: numOrNull(body.ratio),
-    stepsJson: JSON.stringify(steps.map((s) => ({
+    return {
       type: s.type,
       label: s.label ? String(s.label) : undefined,
-      startS: Number(s.startS),
-      endS: Number(s.endS),
+      startS,
+      endS,
       targetG: s.type === 'pour' ? Number(s.targetG) : undefined,
-    }))),
-  }
+    }
+  })
+}
+
+/** 路径参数转正整数 id，非法返回 null */
+export function parseId(v) {
+  const n = Number(v)
+  return Number.isInteger(n) && n > 0 ? n : null
 }
 
 function numOrNull(v) {

@@ -24,6 +24,17 @@ export interface BrewPlan {
 }
 
 /**
+ * 冲煮记录保存的计划快照：保存时刻的计划副本（无 id/时间戳）。
+ * 历史对比以快照为准，不随计划的后续修改/删除失真。
+ */
+export interface PlanSnapshot {
+  name: string
+  coffeeWeight: number | null
+  ratio: number | null
+  steps: PlanStep[]
+}
+
+/**
  * 校验步骤列表，返回 null 表示合法，否则返回错误信息。
  * 规则：非空、按 startS 升序、区间不重叠、endS > startS ≥ 0、
  * 注水步骤 targetG 必填且严格递增。

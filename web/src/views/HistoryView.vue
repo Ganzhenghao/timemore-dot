@@ -4,7 +4,7 @@
  * 表格遵循语义化 thead/th；删除需确认。
  */
 import { computed, onMounted, ref } from 'vue'
-import { api, type BrewRecordRow } from '../api/client'
+import { api, type BrewRecordDetail, type BrewRecordRow } from '../api/client'
 import { useToastStore } from '../stores/toast'
 import { usePlansStore } from '../stores/plans'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
@@ -27,7 +27,7 @@ const detail = ref<{
   samples: SessionSample[]
   planName: string | null
 } | null>(null)
-const detailRow = ref<BrewRecordRow | null>(null)
+const detailRow = ref<BrewRecordDetail | null>(null)
 const historyScaleTarget = ref(true)
 const ratingDraft = ref(0)
 const notesDraft = ref('')
@@ -61,7 +61,7 @@ async function openDetail(row: BrewRecordRow): Promise<void> {
     detail.value = {
       id: d.id,
       samples,
-      planName: plan?.name ?? null,
+      planName: d.planName ?? plan?.name ?? null,
     }
     detailRow.value = d
     historyScaleTarget.value = true
@@ -105,8 +105,20 @@ function fmtDuration(ms: number | null): string {
 }
 
 const detailPlan = computed(() => {
-  if (!detailRow.value?.planId) return null
-  return plans.list.find((p) => p.id === detailRow.value?.planId) ?? null
+  const row = detailRow.value
+  if (!row) return null
+  // 优先用保存时刻的计划快照，不受计划后续修改/删除影响；旧记录回退实时查询
+  const snap = row.planSnapshot
+  if (snap) {
+    return {
+      name: row.planName ?? snap.name,
+      coffeeWeight: snap.coffeeWeight,
+      ratio: snap.ratio,
+      steps: snap.steps,
+    }
+  }
+  if (row.planId == null) return null
+  return plans.list.find((p) => p.id === row.planId) ?? null
 })
 
 const detailScale = computed(() => scaleFor(detailPlan.value, detailRow.value?.coffeeWeight, true))
@@ -165,7 +177,7 @@ const detailScaleHint = computed(() => {
           <td class="num">{{ r.coffeeWeight ?? '—' }}</td>
           <td class="num">{{ r.waterTotal != null ? r.waterTotal.toFixed(1) : '—' }}</td>
           <td class="num">{{ r.peakFlow != null ? r.peakFlow.toFixed(1) + ' g/s' : '—' }}</td>
-          <td>{{ (plans.list.find((p) => p.id === r.planId)?.name) ?? '—' }}</td>
+          <td>{{ r.planName ?? plans.list.find((p) => p.id === r.planId)?.name ?? '—' }}</td>
           <td class="num">{{ r.rating ? '★'.repeat(r.rating) : '—' }}</td>
         </tr>
       </tbody>

@@ -1,6 +1,7 @@
 /**
  * 后端 API 客户端：统一 { ok, data, error } 响应处理。
  */
+import type { PlanSnapshot } from '../core/planModel'
 
 class ApiError extends Error {}
 
@@ -34,6 +35,8 @@ export interface BrewRecordRow {
   id: number
   mode: string
   planId: number | null
+  /** 保存时刻的计划名快照；旧记录为 null 时回退实时查询 */
+  planName: string | null
   startedAt: number
   endedAt: number | null
   durationMs: number | null
@@ -48,6 +51,7 @@ export interface BrewRecordRow {
 
 export interface BrewRecordDetail extends BrewRecordRow {
   samples: { t: number[]; w: number[]; f: number[] } | null
+  planSnapshot: PlanSnapshot | null
 }
 
 export interface BrewPlanRow {
