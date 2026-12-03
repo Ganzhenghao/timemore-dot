@@ -308,6 +308,44 @@ test('分页参数越界收敛为合法值', async () => {
   assert.equal(r.data.size, 50)
 })
 
+test('结构化冲煮参数：保存、部分更新与 beanName 筛选', async () => {
+  const rec = await post('/api/brewRecord/save', {
+    mode: 'pour',
+    startedAt: 1700000100000,
+    coffeeWeight: 15,
+    waterTotal: 240,
+    beanName: '埃塞俄比亚 耶加雪菲',
+    grindSetting: 'C40 24格',
+    waterTemp: 92.5,
+    dripper: 'V60',
+  })
+  assert.equal(rec.ok, true)
+  const id = rec.data.id
+
+  const q = await get('/api/brewRecord/pageQuery?page=1&size=10&beanName=' + encodeURIComponent('耶加'))
+  assert.equal(q.ok, true)
+  const hit = q.data.list.find((x) => x.id === id)
+  assert.ok(hit)
+  assert.equal(hit.beanName, '埃塞俄比亚 耶加雪菲')
+  assert.equal(hit.grindSetting, 'C40 24格')
+  assert.equal(hit.waterTemp, 92.5)
+  assert.equal(hit.dripper, 'V60')
+
+  // 部分更新仅改 waterTemp，不清空其他字段
+  const up = await post(`/api/brewRecord/update/${id}`, { waterTemp: 90 })
+  assert.equal(up.ok, true)
+  const d = await get(`/api/brewRecord/getById/${id}`)
+  assert.equal(d.data.waterTemp, 90)
+  assert.equal(d.data.beanName, '埃塞俄比亚 耶加雪菲')
+  assert.equal(d.data.dripper, 'V60')
+
+  // 非法水温被拒
+  const bad = await postRaw(`/api/brewRecord/update/${id}`, { waterTemp: 120 })
+  assert.equal(bad.status, 400)
+
+  await post(`/api/brewRecord/delete/${id}`, {})
+})
+
 test('非法 JSON 请求体返回 400 JSON 而非 HTML', async () => {
   const r = await fetch(base + '/api/brewRecord/save', {
     method: 'POST',

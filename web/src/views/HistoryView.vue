@@ -22,24 +22,57 @@ const page = ref(1)
 const size = 10
 const loading = ref(false)
 
+// 筛选条件
+const filterPlanId = ref<number | ''>('')
+const filterBean = ref('')
+const filterStartDate = ref('')
+const filterEndDate = ref('')
+let beanDebounce: ReturnType<typeof setTimeout> | null = null
+
 const detail = ref<{
   id: number
   samples: SessionSample[]
   planName: string | null
 } | null>(null)
 const detailRow = ref<BrewRecordDetail | null>(null)
+const compareDetail = ref<{
+  id: number
+  row: BrewRecordDetail
+  samples: SessionSample[]
+} | null>(null)
+const showFlow = ref(false)
 const historyScaleTarget = ref(true)
 const ratingDraft = ref(0)
 const notesDraft = ref('')
+const beanDraft = ref('')
+const grindDraft = ref('')
+const tempDraft = ref('')
+const dripperDraft = ref('')
 const deleteConfirm = ref(false)
 const deletingId = ref<number | null>(null)
 
 const totalPages = computed(() => Math.max(1, Math.ceil(total.value / size)))
+const hasFilter = computed(
+  () => filterPlanId.value !== '' || filterBean.value.trim() !== '' || filterStartDate.value !== '' || filterEndDate.value !== '',
+)
+
+function parseSamples(raw: BrewRecordDetail['samples']): SessionSample[] {
+  return raw ? raw.t.map((t, i) => ({ t, w: raw.w[i]! / 10, f: raw.f[i]! / 10 })) : []
+}
 
 async function load(): Promise<void> {
   loading.value = true
   try {
-    const r = await api.recordPageQuery({ page: page.value, size })
+    const startDate = filterStartDate.value ? new Date(`${filterStartDate.value}T00:00:00`).getTime() : undefined
+    const endDate = filterEndDate.value ? new Date(`${filterEndDate.value}T23:59:59.999`).getTime() : undefined
+    const r = await api.recordPageQuery({
+      page: page.value,
+      size,
+      planId: filterPlanId.value === '' ? undefined : filterPlanId.value,
+      beanName: filterBean.value.trim() || undefined,
+      startDate: Number.isFinite(startDate) ? startDate : undefined,
+      endDate: Number.isFinite(endDate) ? endDate : undefined,
+    })
     rows.value = r.list
     total.value = r.total
   } catch (e) {
@@ -49,33 +82,83 @@ async function load(): Promise<void> {
   }
 }
 
+function applyFilter(): void {
+  page.value = 1
+  void load()
+}
+
+function onBeanFilterInput(): void {
+  if (beanDebounce) clearTimeout(beanDebounce)
+  beanDebounce = setTimeout(applyFilter, 260)
+}
+
+function resetFilter(): void {
+  filterPlanId.value = ''
+  filterBean.value = ''
+  filterStartDate.value = ''
+  filterEndDate.value = ''
+  applyFilter()
+}
+
 onMounted(load)
 
 async function openDetail(row: BrewRecordRow): Promise<void> {
   try {
     const d = await api.recordGetById(row.id)
-    const samples: SessionSample[] = d.samples
-      ? d.samples.t.map((t, i) => ({ t, w: d.samples!.w[i]! / 10, f: d.samples!.f[i]! / 10 }))
-      : []
     const plan = d.planId != null ? plans.list.find((p) => p.id === d.planId) : null
     detail.value = {
       id: d.id,
-      samples,
+      samples: parseSamples(d.samples),
       planName: d.planName ?? plan?.name ?? null,
     }
     detailRow.value = d
+    if (compareDetail.value?.id === d.id) compareDetail.value = null
     historyScaleTarget.value = true
     ratingDraft.value = d.rating ?? 0
     notesDraft.value = d.notes ?? ''
+    beanDraft.value = d.beanName ?? ''
+    grindDraft.value = d.grindSetting ?? ''
+    tempDraft.value = d.waterTemp != null ? String(d.waterTemp) : ''
+    dripperDraft.value = d.dripper ?? ''
   } catch (e) {
     toast.push(`加载详情失败: ${(e as Error).message}`, 'err')
   }
 }
 
+async function toggleCompare(row: BrewRecordRow): Promise<void> {
+  if (compareDetail.value?.id === row.id) {
+    compareDetail.value = null
+    return
+  }
+  if (!detailRow.value) {
+    await openDetail(row)
+    return
+  }
+  if (detailRow.value.id === row.id) return
+  try {
+    const d = await api.recordGetById(row.id)
+    compareDetail.value = { id: d.id, row: d, samples: parseSamples(d.samples) }
+  } catch (e) {
+    toast.push(`加载对比记录失败: ${(e as Error).message}`, 'err')
+  }
+}
+
 async function savePatch(): Promise<void> {
   if (!detailRow.value) return
+  const tempNum = tempDraft.value.trim() ? Number(tempDraft.value.trim()) : null
+  if (tempNum !== null && (!Number.isFinite(tempNum) || tempNum < 0 || tempNum > 100)) {
+    toast.push('水温需在 0–100 °C 之间', 'warn')
+    return
+  }
   try {
-    await api.recordUpdate(detailRow.value.id, { rating: ratingDraft.value || null, notes: notesDraft.value })
+    await api.recordUpdate(detailRow.value.id, {
+      rating: ratingDraft.value || null,
+      notes: notesDraft.value,
+      beanName: beanDraft.value.trim() || null,
+      grindSetting: grindDraft.value.trim() || null,
+      waterTemp: tempNum,
+      dripper: dripperDraft.value.trim() || null,
+    })
     toast.push('已保存', 'ok')
     await load()
   } catch (e) {
@@ -89,6 +172,9 @@ async function confirmDelete(): Promise<void> {
   if (detailRow.value?.id === deletingId.value) {
     detail.value = null
     detailRow.value = null
+  }
+  if (compareDetail.value?.id === deletingId.value) {
+    compareDetail.value = null
   }
   deletingId.value = null
   toast.push('记录已删除', 'info')
@@ -151,34 +237,79 @@ const detailScaleHint = computed(() => {
       <span class="total num">{{ total }} 条</span>
     </header>
 
-    <div v-if="rows.length === 0 && !loading" class="empty">还没有冲煮记录</div>
+    <div class="filter-bar" role="search" aria-label="筛选历史记录">
+      <select v-model="filterPlanId" class="filter-control" aria-label="按计划筛选" @change="applyFilter">
+        <option value="">全部计划</option>
+        <option v-for="p in plans.list" :key="p.id" :value="p.id">{{ p.name }}</option>
+      </select>
+      <input
+        v-model="filterBean"
+        class="filter-control"
+        type="text"
+        placeholder="搜索豆名…"
+        aria-label="按豆名搜索"
+        @input="onBeanFilterInput"
+      />
+      <input
+        v-model="filterStartDate"
+        class="filter-control num"
+        type="date"
+        aria-label="开始日期"
+        @change="applyFilter"
+      />
+      <span class="filter-sep">至</span>
+      <input
+        v-model="filterEndDate"
+        class="filter-control num"
+        type="date"
+        aria-label="结束日期"
+        @change="applyFilter"
+      />
+      <button v-if="hasFilter" class="btn tiny" type="button" @click="resetFilter">重置</button>
+    </div>
+
+    <div v-if="rows.length === 0 && !loading" class="empty">{{ hasFilter ? '没有符合条件的记录' : '还没有冲煮记录' }}</div>
 
     <table v-else class="table">
       <thead>
         <tr>
           <th>时间</th>
+          <th>豆名</th>
           <th>时长</th>
           <th>粉量</th>
           <th>总水量</th>
           <th>峰值流速</th>
           <th>计划</th>
           <th>评分</th>
+          <th>对比</th>
         </tr>
       </thead>
       <tbody>
         <tr
           v-for="r in rows"
           :key="r.id"
-          :class="{ active: detailRow?.id === r.id }"
+          :class="{ active: detailRow?.id === r.id, comparing: compareDetail?.id === r.id }"
           @click="openDetail(r)"
         >
           <td class="num">{{ fmtDate(r.startedAt) }}</td>
+          <td class="bean-cell">{{ r.beanName ?? '—' }}</td>
           <td class="num">{{ fmtDuration(r.durationMs) }}</td>
           <td class="num">{{ r.coffeeWeight ?? '—' }}</td>
           <td class="num">{{ r.waterTotal != null ? r.waterTotal.toFixed(1) : '—' }}</td>
           <td class="num">{{ r.peakFlow != null ? r.peakFlow.toFixed(1) + ' g/s' : '—' }}</td>
           <td>{{ r.planName ?? plans.list.find((p) => p.id === r.planId)?.name ?? '—' }}</td>
           <td class="num">{{ r.rating ? '★'.repeat(r.rating) : '—' }}</td>
+          <td @click.stop>
+            <button
+              class="btn tiny"
+              :class="{ primary: compareDetail?.id === r.id }"
+              type="button"
+              :disabled="detailRow?.id === r.id"
+              @click="toggleCompare(r)"
+            >
+              {{ compareDetail?.id === r.id ? '对比中' : '对比' }}
+            </button>
+          </td>
         </tr>
       </tbody>
     </table>
@@ -193,7 +324,21 @@ const detailScaleHint = computed(() => {
     <section v-if="detail && detailRow" class="detail" aria-label="记录详情">
       <div class="detail-head">
         <h2>{{ fmtDate(detailRow.startedAt) }}</h2>
-        <button class="btn tiny danger" @click="deletingId = detailRow.id; deleteConfirm = true">删除记录</button>
+        <div class="detail-head-actions">
+          <button class="btn tiny" :class="{ primary: showFlow }" type="button" @click="showFlow = !showFlow">
+            流速曲线
+          </button>
+          <button class="btn tiny danger" @click="deletingId = detailRow.id; deleteConfirm = true">删除记录</button>
+        </div>
+      </div>
+      <div v-if="compareDetail" class="compare-banner">
+        <span class="compare-dot" aria-hidden="true"></span>
+        <span>
+          对比：<strong class="num">{{ fmtDate(compareDetail.row.startedAt) }}</strong>
+          · 粉 {{ compareDetail.row.coffeeWeight ?? '—' }}g · 水 {{ compareDetail.row.waterTotal ?? '—' }}g · 时长
+          {{ fmtDuration(compareDetail.row.durationMs) }}
+        </span>
+        <button class="btn tiny" type="button" @click="compareDetail = null">取消对比</button>
       </div>
       <div v-if="detailPlan" class="detail-scale">
         <ToggleSwitch
@@ -203,7 +348,15 @@ const detailScaleHint = computed(() => {
         />
         <span class="detail-scale-hint">{{ detailScaleHint }}</span>
       </div>
-      <BrewChart :samples="detail.samples" :target-curve="detailTargetCurve" :steps="detailStepsForChart" :height="260" />
+      <BrewChart
+        :samples="detail.samples"
+        :compare-samples="compareDetail?.samples ?? null"
+        :compare-label="compareDetail ? fmtDate(compareDetail.row.startedAt).slice(5) : '对比'"
+        :target-curve="detailTargetCurve"
+        :steps="detailStepsForChart"
+        :show-flow="showFlow"
+        :height="260"
+      />
 
       <div class="detail-grid">
         <div class="d-item"><span>时长</span><b class="num">{{ fmtDuration(detailRow.durationMs) }}</b></div>
@@ -212,6 +365,25 @@ const detailScaleHint = computed(() => {
         <div class="d-item"><span>峰值流速</span><b class="num">{{ detailRow.peakFlow ?? '—' }} g/s</b></div>
         <div class="d-item"><span>平均流速</span><b class="num">{{ detailRow.avgFlow ?? '—' }} g/s</b></div>
         <div class="d-item"><span>计划</span><b>{{ detail.planName ?? '—' }}</b></div>
+      </div>
+
+      <div class="detail-meta-edit">
+        <label class="meta-field">
+          <span>豆名</span>
+          <input v-model="beanDraft" type="text" maxlength="64" placeholder="如 埃塞 耶加雪菲" />
+        </label>
+        <label class="meta-field">
+          <span>研磨度</span>
+          <input v-model="grindDraft" type="text" maxlength="32" placeholder="如 C40 24格" />
+        </label>
+        <label class="meta-field">
+          <span>水温 (°C)</span>
+          <input v-model="tempDraft" class="num" type="text" inputmode="decimal" placeholder="如 92" />
+        </label>
+        <label class="meta-field">
+          <span>滤杯</span>
+          <input v-model="dripperDraft" type="text" maxlength="32" placeholder="如 V60" />
+        </label>
       </div>
 
       <div class="detail-notes">
@@ -261,6 +433,91 @@ const detailScaleHint = computed(() => {
 .total {
   color: var(--tx-mute);
   font-size: 13px;
+}
+
+.filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.filter-control {
+  padding: 5px 8px;
+  font-size: 12px;
+  color: var(--tx);
+  background: var(--bg-1);
+  border: 1px solid var(--bd);
+  border-radius: 4px;
+}
+
+.filter-sep {
+  font-size: 12px;
+  color: var(--tx-mute);
+}
+
+.bean-cell {
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+tr.comparing {
+  background: rgba(111, 184, 232, 0.08);
+}
+
+.detail-head-actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.compare-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  font-size: 12px;
+  color: var(--tx-dim);
+  background: rgba(111, 184, 232, 0.08);
+  border: 1px solid rgba(111, 184, 232, 0.3);
+  border-radius: 4px;
+}
+
+.compare-banner > span:nth-child(2) {
+  flex: 1;
+}
+
+.compare-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #6fb8e8;
+  flex-shrink: 0;
+}
+
+.detail-meta-edit {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+}
+
+.meta-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--tx-mute);
+}
+
+.meta-field input {
+  padding: 5px 8px;
+  font-size: 12px;
+  color: var(--tx);
+  background: var(--bg-1);
+  border: 1px solid var(--bd);
+  border-radius: 4px;
 }
 
 .empty {

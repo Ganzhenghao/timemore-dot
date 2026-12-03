@@ -65,12 +65,18 @@ test('旧库自动补列且旧记录可读', async () => {
   const names = cols.map((c) => c.name)
   assert.ok(names.includes('planName'))
   assert.ok(names.includes('planSnapshot'))
+  assert.ok(names.includes('beanName'))
+  assert.ok(names.includes('grindSetting'))
+  assert.ok(names.includes('waterTemp'))
+  assert.ok(names.includes('dripper'))
 
-  // 旧记录仍可读，快照字段为 null
+  // 旧记录仍可读，快照与新参数字段为 null
   const page = await fetch(base + '/api/brewRecord/pageQuery?page=1&size=10').then((x) => x.json())
   assert.equal(page.ok, true)
   assert.equal(page.data.total, 1)
   assert.equal(page.data.list[0].planName, null)
+  assert.equal(page.data.list[0].beanName, null)
+  assert.equal(page.data.list[0].waterTemp, null)
 
   const detail = await fetch(base + '/api/brewRecord/getById/1').then((x) => x.json())
   assert.equal(detail.ok, true)

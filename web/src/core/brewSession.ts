@@ -22,6 +22,13 @@ export interface SessionSample {
   f: number
 }
 
+export interface BrewMeta {
+  beanName: string
+  grindSetting: string
+  waterTemp: number | null
+  dripper: string
+}
+
 export interface SavePayload {
   mode: 'pour'
   planId: number | null
@@ -35,6 +42,10 @@ export interface SavePayload {
   peakFlow: number
   avgFlow: number
   deviceName: string
+  beanName: string | null
+  grindSetting: string | null
+  waterTemp: number | null
+  dripper: string | null
   samples: { t: number[]; w: number[]; f: number[] }
 }
 
@@ -187,11 +198,19 @@ export class BrewSession {
    * plan 传入保存时刻的计划，快照存原始计划（不预缩放）——
    * 历史页用记录粉量 + effectiveSteps 即可还原当时生效的目标曲线。
    */
-  buildSavePayload(deviceName: string, plan: BrewPlan | null | undefined = null): SavePayload {
+  buildSavePayload(
+    deviceName: string,
+    plan: BrewPlan | null | undefined = null,
+    meta: Partial<BrewMeta> = {},
+  ): SavePayload {
     const durationMs = Math.round(this.accumulatedMs)
     const snapshot: PlanSnapshot | null = plan
       ? { name: plan.name, coffeeWeight: plan.coffeeWeight ?? null, ratio: plan.ratio ?? null, steps: plan.steps }
       : null
+    const trim = (v?: string | null) => {
+      const s = v?.trim()
+      return s ? s : null
+    }
     return {
       mode: 'pour',
       planId: this.planId,
@@ -205,6 +224,10 @@ export class BrewSession {
       peakFlow: Math.round(this.peakFlowGps * 10) / 10,
       avgFlow: Math.round(this.avgFlow * 10) / 10,
       deviceName,
+      beanName: trim(meta.beanName),
+      grindSetting: trim(meta.grindSetting),
+      waterTemp: meta.waterTemp != null && Number.isFinite(meta.waterTemp) ? meta.waterTemp : null,
+      dripper: trim(meta.dripper),
       samples: {
         t: this.samples.map((s) => s.t),
         w: this.samples.map((s) => Math.round(s.w * 10)),

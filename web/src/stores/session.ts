@@ -4,12 +4,13 @@
  */
 import { computed, onScopeDispose, reactive, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
-import { BrewSession } from '../core/brewSession'
+import { BrewSession, type BrewMeta } from '../core/brewSession'
 import { effectiveSteps, stepAt, targetAt, type BrewPlan, type PlanStep } from '../core/planModel'
 import { api } from '../api/client'
 import { useDeviceStore } from './device'
 import { usePlansStore } from './plans'
 import { useToastStore } from './toast'
+import { useAudioStore } from './audio'
 
 /** 空格键双击开始计时（手动模式）判定窗口 */
 export const SPACE_DOUBLE_TAP_MS = 600
@@ -18,6 +19,7 @@ export const useSessionStore = defineStore('session', () => {
   const device = useDeviceStore()
   const plans = usePlansStore()
   const toast = useToastStore()
+  const audio = useAudioStore()
 
   const session = reactive(new BrewSession())
   const nowMs = ref(Date.now())
@@ -25,6 +27,26 @@ export const useSessionStore = defineStore('session', () => {
   const scaleTarget = ref(localStorage.getItem('scaleTarget') !== '0')
   const selectedPlanId = ref<number | null>(null)
   const armingCountdown = ref(0)
+  const brewMeta = reactive<BrewMeta>(loadBrewMeta())
+
+  function loadBrewMeta(): BrewMeta {
+    try {
+      const raw = JSON.parse(localStorage.getItem('brewMeta') || '{}')
+      return {
+        beanName: typeof raw.beanName === 'string' ? raw.beanName : '',
+        grindSetting: typeof raw.grindSetting === 'string' ? raw.grindSetting : '',
+        waterTemp: typeof raw.waterTemp === 'number' && Number.isFinite(raw.waterTemp) ? raw.waterTemp : null,
+        dripper: typeof raw.dripper === 'string' ? raw.dripper : '',
+      }
+    } catch {
+      return { beanName: '', grindSetting: '', waterTemp: null, dripper: '' }
+    }
+  }
+  watch(
+    brewMeta,
+    () => localStorage.setItem('brewMeta', JSON.stringify(brewMeta)),
+    { deep: true },
+  )
 
   // ── 采样桥接 ─────────────────────────────────────────────────────────
   // 采样同时刷新 nowMs：后台/低刷新时 setInterval 会被降频，用采样时间驱动计时更稳
@@ -43,6 +65,9 @@ export const useSessionStore = defineStore('session', () => {
       armingCountdown.value = Math.ceil(session.armingRemainMs(nowMs.value) / 1000)
     } else if (armingCountdown.value !== 0) {
       armingCountdown.value = 0
+    }
+    if (session.state === 'running' && activeSteps.value.length > 0) {
+      audio.onTick(elapsedMs.value / 1000, activeSteps.value)
     }
   }, 100)
   onScopeDispose(() => clearInterval(tickTimer))
@@ -137,8 +162,10 @@ export const useSessionStore = defineStore('session', () => {
   function armOrStart(): void {
     // 状态切换瞬间 tick 还没跑，先同步 nowMs，避免用暂停/停止前的旧时间算出负计时
     nowMs.value = Date.now()
+    audio.unlock()
     if (session.state === 'stopped') {
       session.reset()
+      audio.reset()
     }
     if (session.state === 'arming' || session.state === 'armed') {
       session.cancelArm()
@@ -203,6 +230,7 @@ export const useSessionStore = defineStore('session', () => {
       await trySave()
     }
     session.reset()
+    audio.reset()
     armingCountdown.value = 0
   }
 
@@ -228,6 +256,7 @@ export const useSessionStore = defineStore('session', () => {
       const payload = session.buildSavePayload(
         device.deviceInfo.scaleName ?? device.deviceInfo.bleName ?? '',
         activePlan.value,
+        brewMeta,
       )
       await api.recordSave(payload)
       toast.push('冲煮记录已保存', 'ok')
@@ -241,6 +270,7 @@ export const useSessionStore = defineStore('session', () => {
     autoStart,
     scaleTarget,
     selectedPlanId,
+    brewMeta,
     armingCountdown,
     armingRemainMs,
     elapsedMs,

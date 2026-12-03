@@ -30,7 +30,11 @@ const SQLITE_DDL = [
     notes TEXT,
     samples TEXT,
     planName TEXT,
-    planSnapshot TEXT
+    planSnapshot TEXT,
+    beanName TEXT,
+    grindSetting TEXT,
+    waterTemp REAL,
+    dripper TEXT
   )`,
   `CREATE INDEX IF NOT EXISTS idx_brew_record_startedAt ON brew_record(startedAt)`,
 ]
@@ -62,6 +66,10 @@ const MYSQL_DDL = [
     samples MEDIUMTEXT,
     planName VARCHAR(64),
     planSnapshot MEDIUMTEXT,
+    beanName VARCHAR(64),
+    grindSetting VARCHAR(32),
+    waterTemp DOUBLE,
+    dripper VARCHAR(32),
     KEY idx_brew_record_startedAt (startedAt)
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
 ]
@@ -86,6 +94,26 @@ export function incrementalColumns(dialect) {
       table: 'brew_record',
       column: 'planSnapshot',
       alter: `ALTER TABLE brew_record ADD COLUMN planSnapshot ${mysql ? 'MEDIUMTEXT' : 'TEXT'}`,
+    },
+    {
+      table: 'brew_record',
+      column: 'beanName',
+      alter: `ALTER TABLE brew_record ADD COLUMN beanName ${mysql ? 'VARCHAR(64)' : 'TEXT'}`,
+    },
+    {
+      table: 'brew_record',
+      column: 'grindSetting',
+      alter: `ALTER TABLE brew_record ADD COLUMN grindSetting ${mysql ? 'VARCHAR(32)' : 'TEXT'}`,
+    },
+    {
+      table: 'brew_record',
+      column: 'waterTemp',
+      alter: `ALTER TABLE brew_record ADD COLUMN waterTemp ${mysql ? 'DOUBLE' : 'REAL'}`,
+    },
+    {
+      table: 'brew_record',
+      column: 'dripper',
+      alter: `ALTER TABLE brew_record ADD COLUMN dripper ${mysql ? 'VARCHAR(32)' : 'TEXT'}`,
     },
   ]
 }

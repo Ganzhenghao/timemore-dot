@@ -222,9 +222,9 @@ export function stepAt(
   return { current: null, next: null, done: true }
 }
 
-/** 默认模板：示例中的三段式 */
-export function defaultPlan(): BrewPlan {
-  return {
+/** 内置经典手冲模板库 */
+export const PLAN_TEMPLATES: readonly BrewPlan[] = [
+  {
     name: '经典三段式',
     coffeeWeight: 15,
     ratio: 16,
@@ -236,7 +236,117 @@ export function defaultPlan(): BrewPlan {
       { type: 'pour', label: '第三段注水', startS: 55, endS: 70, targetG: 240 },
       { type: 'pause', label: '结束萃取', startS: 105, endS: 130 },
     ],
+  },
+  {
+    name: '4:6 冲煮法（粕谷哲）',
+    coffeeWeight: 20,
+    ratio: 15,
+    steps: [
+      { type: 'pour', label: '第一段（风味）', startS: 0, endS: 15, targetG: 60 },
+      { type: 'pause', label: '等待滴滤', startS: 15, endS: 45 },
+      { type: 'pour', label: '第二段（甜度）', startS: 45, endS: 60, targetG: 120 },
+      { type: 'pause', label: '等待滴滤', startS: 60, endS: 90 },
+      { type: 'pour', label: '第三段（浓度）', startS: 90, endS: 105, targetG: 180 },
+      { type: 'pause', label: '等待滴滤', startS: 105, endS: 135 },
+      { type: 'pour', label: '第四段（浓度）', startS: 135, endS: 150, targetG: 240 },
+      { type: 'pause', label: '等待滴滤', startS: 150, endS: 180 },
+      { type: 'pour', label: '第五段（收尾）', startS: 180, endS: 195, targetG: 300 },
+      { type: 'pause', label: '滴滤完成', startS: 195, endS: 210 },
+    ],
+  },
+  {
+    name: '一刀流',
+    coffeeWeight: 15,
+    ratio: 15,
+    steps: [
+      { type: 'pour', label: '闷蒸注水', startS: 0, endS: 10, targetG: 35 },
+      { type: 'pause', label: '闷蒸', startS: 10, endS: 35 },
+      { type: 'pour', label: '连续中心注水', startS: 35, endS: 95, targetG: 225 },
+      { type: 'pause', label: '自然滴滤', startS: 95, endS: 125 },
+    ],
+  },
+  {
+    name: '冰手冲（日语式急冷）',
+    coffeeWeight: 18,
+    ratio: 10,
+    steps: [
+      { type: 'pour', label: '闷蒸注水', startS: 0, endS: 10, targetG: 40 },
+      { type: 'pause', label: '闷蒸', startS: 10, endS: 35 },
+      { type: 'pour', label: '第二段注水', startS: 35, endS: 55, targetG: 110 },
+      { type: 'pause', label: '停顿', startS: 55, endS: 65 },
+      { type: 'pour', label: '第三段注水', startS: 65, endS: 85, targetG: 180 },
+      { type: 'pause', label: '滴滤（壶内预放100g冰）', startS: 85, endS: 115 },
+    ],
+  },
+]
+
+/** 默认模板：示例中的三段式 */
+export function defaultPlan(): BrewPlan {
+  return JSON.parse(JSON.stringify(PLAN_TEMPLATES[0])) as BrewPlan
+}
+
+/** 导出计划为可分享的 JSON 字符串（去除数据库 id 与时间戳） */
+export function exportPlanJson(input: BrewPlan | BrewPlan[]): string {
+  const clean = (p: BrewPlan): BrewPlan => ({
+    name: p.name,
+    coffeeWeight: p.coffeeWeight ?? null,
+    ratio: p.ratio ?? null,
+    steps: p.steps.map((s) => ({
+      type: s.type,
+      ...(s.label ? { label: s.label } : {}),
+      startS: s.startS,
+      endS: s.endS,
+      ...(s.type === 'pour' ? { targetG: s.targetG } : {}),
+    })),
+  })
+  return JSON.stringify(Array.isArray(input) ? input.map(clean) : clean(input), null, 2)
+}
+
+/** 解析并校验导入的 JSON（支持单个计划对象或计划数组） */
+export function parseImportedPlans(rawJson: string): { plans: BrewPlan[]; error?: string } {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(rawJson)
+  } catch {
+    return { plans: [], error: 'JSON 格式错误，无法解析' }
   }
+  const items = Array.isArray(parsed) ? parsed : [parsed]
+  if (items.length === 0) return { plans: [], error: '导入文件不包含任何计划' }
+
+  const result: BrewPlan[] = []
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i] as Record<string, unknown> | null
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      return { plans: [], error: `第 ${i + 1} 项不是有效的计划对象` }
+    }
+    const name = String(item.name ?? '').trim()
+    if (!name || name.length > 64) {
+      return { plans: [], error: `第 ${i + 1} 项缺少合法的计划名称（1–64 字符）` }
+    }
+    const rawSteps = item.steps
+    if (!Array.isArray(rawSteps)) {
+      return { plans: [], error: `「${name}」缺少 steps 步骤数组` }
+    }
+    const steps: PlanStep[] = rawSteps.map((s: Record<string, unknown>) => ({
+      type: s?.type === 'pause' ? 'pause' : s?.type === 'pour' ? 'pour' : (s?.type as 'pour'),
+      label: s?.label != null && String(s.label).trim() ? String(s.label).trim().slice(0, 32) : undefined,
+      startS: Number(s?.startS),
+      endS: Number(s?.endS),
+      targetG: s?.type === 'pour' ? Number(s?.targetG) : undefined,
+    }))
+    const err = validateSteps(steps)
+    if (err) return { plans: [], error: `「${name}」步骤无效：${err}` }
+
+    const coffee = item.coffeeWeight != null && item.coffeeWeight !== '' ? Number(item.coffeeWeight) : null
+    const ratio = item.ratio != null && item.ratio !== '' ? Number(item.ratio) : null
+    result.push({
+      name,
+      coffeeWeight: coffee != null && Number.isFinite(coffee) && coffee > 0 ? coffee : null,
+      ratio: ratio != null && Number.isFinite(ratio) && ratio > 0 ? ratio : null,
+      steps,
+    })
+  }
+  return { plans: result }
 }
 
 /** 秒 → mm:ss */

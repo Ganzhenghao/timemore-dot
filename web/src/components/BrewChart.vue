@@ -6,12 +6,15 @@
  * 可选流速曲线（右轴）、hover 数值提示。
  */
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { stepGaps, type PlanStep, type CurvePoint } from '../core/planModel'
+import { stepGaps, weightAt, type PlanStep, type CurvePoint } from '../core/planModel'
 import type { SessionSample } from '../core/brewSession'
 
 const props = withDefaults(
   defineProps<{
     samples: SessionSample[]
+    /** 可选对比记录采样（历史页双曲线对比） */
+    compareSamples?: SessionSample[] | null
+    compareLabel?: string
     targetCurve?: CurvePoint[] | null
     steps?: PlanStep[] | null
     live?: boolean
@@ -20,12 +23,12 @@ const props = withDefaults(
     /** 叠加流速曲线（右轴） */
     showFlow?: boolean
   }>(),
-  { live: false, currentStep: null, height: 320, showFlow: false },
+  { compareSamples: null, compareLabel: '对比', live: false, currentStep: null, height: 320, showFlow: false },
 )
 
 const canvasRef = ref<HTMLCanvasElement | null>(null)
 const wrapRef = ref<HTMLDivElement | null>(null)
-const hover = ref<{ x: number; y: number; tS: number; wG: number; fGps: number } | null>(null)
+const hover = ref<{ x: number; y: number; tS: number; wG: number; fGps: number; compareWG: number | null } | null>(null)
 
 let resizeObserver: ResizeObserver | null = null
 let rafId = 0
@@ -47,10 +50,14 @@ interface Scale {
 
 function computeScale(w: number, h: number): Scale {
   const lastSampleT = props.samples.length ? props.samples[props.samples.length - 1]!.t / 1000 : 0
+  const lastCmpT = props.compareSamples?.length
+    ? props.compareSamples[props.compareSamples.length - 1]!.t / 1000
+    : 0
   const targetT = props.targetCurve?.length ? props.targetCurve[props.targetCurve.length - 1]!.tS : 0
-  const xMax = Math.max(30, lastSampleT, targetT) * 1.06 + 2
+  const xMax = Math.max(30, lastSampleT, lastCmpT, targetT) * 1.06 + 2
   let wMax = 50
   for (const s of props.samples) if (s.w > wMax) wMax = s.w
+  if (props.compareSamples) for (const s of props.compareSamples) if (s.w > wMax) wMax = s.w
   if (props.targetCurve) for (const p of props.targetCurve) if (p.wG > wMax) wMax = p.wG
   // nice ticks：刻度步长取好看值（10/20/25/50/…），保证刻度均匀且为整数
   const raw = wMax * 1.05 + 5
@@ -64,6 +71,7 @@ function computeScale(w: number, h: number): Scale {
   // 流速右轴上限取峰值 ×1.2 并向上取偶数，读数整齐
   let fPeak = 0
   for (const s of props.samples) if (s.f > fPeak) fPeak = s.f
+  if (props.compareSamples) for (const s of props.compareSamples) if (s.f > fPeak) fPeak = s.f
   const flowMax = Math.max(5, Math.ceil((fPeak * 1.2) / 2) * 2)
   return {
     xMax,
@@ -261,6 +269,36 @@ function draw(): void {
     ctx.lineJoin = 'round'
     ctx.stroke()
 
+    // 对比记录曲线（青蓝色实线，不加渐变填充以免与主曲线混淆）
+    const cmp = props.compareSamples
+    if (cmp && cmp.length) {
+      if (props.showFlow) {
+        ctx.beginPath()
+        cmp.forEach((s, i) => {
+          const x = sc.px(s.t / 1000)
+          const y = sc.pfy(s.f)
+          if (i === 0) ctx.moveTo(x, y)
+          else ctx.lineTo(x, y)
+        })
+        ctx.strokeStyle = 'rgba(130,175,245,0.55)'
+        ctx.lineWidth = 1.2
+        ctx.setLineDash([3, 3])
+        ctx.stroke()
+        ctx.setLineDash([])
+      }
+      ctx.beginPath()
+      cmp.forEach((s, i) => {
+        const x = sc.px(s.t / 1000)
+        const y = sc.py(s.w)
+        if (i === 0) ctx.moveTo(x, y)
+        else ctx.lineTo(x, y)
+      })
+      ctx.strokeStyle = '#6fb8e8'
+      ctx.lineWidth = 1.6
+      ctx.lineJoin = 'round'
+      ctx.stroke()
+    }
+
     if (props.live) {
       const last = pts[pts.length - 1]!
       const x = sc.px(last.t / 1000)
@@ -297,7 +335,11 @@ function draw(): void {
     ctx.arc(hv.x, hv.y, 3.5, 0, Math.PI * 2)
     ctx.fillStyle = '#f0ece4'
     ctx.fill()
-    const text = `${Math.floor(hv.tS / 60)}:${String(Math.floor(hv.tS % 60)).padStart(2, '0')}  ${hv.wG.toFixed(1)}g  ${hv.fGps.toFixed(1)}g/s`
+    const cmpPart =
+      hv.compareWG != null
+        ? `  |  ${props.compareLabel} ${hv.compareWG.toFixed(1)}g (Δ${hv.wG - hv.compareWG >= 0 ? '+' : ''}${(hv.wG - hv.compareWG).toFixed(1)})`
+        : ''
+    const text = `${Math.floor(hv.tS / 60)}:${String(Math.floor(hv.tS % 60)).padStart(2, '0')}  ${hv.wG.toFixed(1)}g  ${hv.fGps.toFixed(1)}g/s${cmpPart}`
     ctx.font = '12px ui-monospace, monospace'
     const tw = ctx.measureText(text).width + 16
     const bx = Math.min(Math.max(hv.x + 10, sc.padL), w - sc.padR - tw)
@@ -338,7 +380,11 @@ function onMove(e: MouseEvent): void {
       best = s
     }
   }
-  hover.value = { x: sc.px(best.t / 1000), y: sc.py(best.w), tS: best.t / 1000, wG: best.w, fGps: best.f }
+  const compareWG =
+    props.compareSamples && props.compareSamples.length
+      ? weightAt(props.compareSamples, best.t / 1000)
+      : null
+  hover.value = { x: sc.px(best.t / 1000), y: sc.py(best.w), tS: best.t / 1000, wG: best.w, fGps: best.f, compareWG }
   requestRedraw()
 }
 
@@ -359,7 +405,15 @@ onBeforeUnmount(() => {
 })
 
 watch(
-  () => [props.samples.length, props.targetCurve, props.currentStep, props.height, props.showFlow],
+  () => [
+    props.samples.length,
+    props.compareSamples?.length ?? 0,
+    props.compareSamples,
+    props.targetCurve,
+    props.currentStep,
+    props.height,
+    props.showFlow,
+  ],
   requestRedraw,
   { deep: true },
 )

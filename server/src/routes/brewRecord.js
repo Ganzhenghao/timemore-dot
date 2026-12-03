@@ -32,10 +32,14 @@ export function brewRecordRoutes(dbm) {
       where.push('startedAt <= ?')
       params.push(Number(req.query.endDate))
     }
+    if (req.query.beanName && String(req.query.beanName).trim()) {
+      where.push('beanName LIKE ?')
+      params.push(`%${String(req.query.beanName).trim()}%`)
+    }
     const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : ''
     const totalRows = await dbm.db.query(`SELECT COUNT(*) AS c FROM brew_record ${whereSql}`, params)
     const rows = await dbm.db.query(
-      `SELECT id, mode, planId, planName, startedAt, endedAt, durationMs, coffeeWeight, waterTotal, peakFlow, avgFlow, deviceName, rating, notes
+      `SELECT id, mode, planId, planName, startedAt, endedAt, durationMs, coffeeWeight, waterTotal, peakFlow, avgFlow, deviceName, rating, notes, beanName, grindSetting, waterTemp, dripper
        FROM brew_record ${whereSql} ORDER BY startedAt DESC LIMIT ? OFFSET ?`,
       [...params, size, (page - 1) * size],
     )
@@ -70,9 +74,10 @@ export function brewRecordRoutes(dbm) {
         b.planName != null && String(b.planName).trim() !== ''
           ? String(b.planName).trim().slice(0, 64)
           : snapshot?.name ?? null
+      const waterTemp = parseWaterTemp(b.waterTemp)
       const r2 = await dbm.db.execute(
-        `INSERT INTO brew_record (mode, planId, startedAt, endedAt, durationMs, coffeeWeight, waterTotal, peakFlow, avgFlow, deviceName, rating, notes, samples, planName, planSnapshot)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        `INSERT INTO brew_record (mode, planId, startedAt, endedAt, durationMs, coffeeWeight, waterTotal, peakFlow, avgFlow, deviceName, rating, notes, samples, planName, planSnapshot, beanName, grindSetting, waterTemp, dripper)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
         [
           b.mode,
           b.planId ? Number(b.planId) : null,
@@ -89,6 +94,10 @@ export function brewRecordRoutes(dbm) {
           samples ? JSON.stringify(samples) : null,
           planName,
           snapshot ? JSON.stringify(snapshot) : null,
+          trimOrNull(b.beanName, 64),
+          trimOrNull(b.grindSetting, 32),
+          waterTemp,
+          trimOrNull(b.dripper, 32),
         ],
       )
       res.json({ ok: true, data: { id: r2.insertId } })
@@ -117,6 +126,26 @@ export function brewRecordRoutes(dbm) {
     if (b.notes !== undefined) {
       sets.push('notes = ?')
       params.push(String(b.notes).slice(0, 2000))
+    }
+    if (b.beanName !== undefined) {
+      sets.push('beanName = ?')
+      params.push(trimOrNull(b.beanName, 64))
+    }
+    if (b.grindSetting !== undefined) {
+      sets.push('grindSetting = ?')
+      params.push(trimOrNull(b.grindSetting, 32))
+    }
+    if (b.dripper !== undefined) {
+      sets.push('dripper = ?')
+      params.push(trimOrNull(b.dripper, 32))
+    }
+    if (b.waterTemp !== undefined) {
+      try {
+        sets.push('waterTemp = ?')
+        params.push(parseWaterTemp(b.waterTemp))
+      } catch (e) {
+        return res.status(400).json({ ok: false, error: e.message })
+      }
     }
     if (sets.length === 0) return res.status(400).json({ ok: false, error: '没有可更新字段' })
     // 先查后改：MySQL 同值更新 affectedRows=0，不能靠 changes 判断存在性
@@ -183,4 +212,15 @@ const numOrNull = (v) => {
 const intOrNull = (v) => {
   const n = numOrNull(v)
   return n === null ? null : Math.round(n)
+}
+const trimOrNull = (v, maxLen) => {
+  if (v === undefined || v === null) return null
+  const s = String(v).trim()
+  return s ? s.slice(0, maxLen) : null
+}
+const parseWaterTemp = (v) => {
+  if (v === undefined || v === null || v === '') return null
+  const n = Number(v)
+  if (!Number.isFinite(n) || n < 0 || n > 100) throw new Error('waterTemp 无效（需 0-100）')
+  return Math.round(n * 10) / 10
 }

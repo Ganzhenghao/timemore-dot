@@ -47,6 +47,10 @@ export interface BrewRecordRow {
   deviceName: string | null
   rating: number | null
   notes: string | null
+  beanName: string | null
+  grindSetting: string | null
+  waterTemp: number | null
+  dripper: string | null
 }
 
 export interface BrewRecordDetail extends BrewRecordRow {
@@ -72,10 +76,18 @@ export const api = {
   planSave: (plan: unknown) => post<{ id: number }>('/api/brewPlan/save', plan),
   planDelete: (id: number) => post<Record<string, never>>(`/api/brewPlan/delete/${id}`),
 
-  recordPageQuery: (params: { page?: number; size?: number; mode?: string; planId?: number }) => {
+  recordPageQuery: (params: {
+    page?: number
+    size?: number
+    mode?: string
+    planId?: number
+    startDate?: number
+    endDate?: number
+    beanName?: string
+  }) => {
     const q = new URLSearchParams()
     for (const [k, v] of Object.entries(params)) {
-      if (v !== undefined && v !== null) q.set(k, String(v))
+      if (v !== undefined && v !== null && v !== '') q.set(k, String(v))
     }
     return request<{ total: number; page: number; size: number; list: BrewRecordRow[] }>(
       `/api/brewRecord/pageQuery?${q}`,
@@ -83,7 +95,16 @@ export const api = {
   },
   recordGetById: (id: number) => request<BrewRecordDetail>(`/api/brewRecord/getById/${id}`),
   recordSave: (rec: unknown) => post<{ id: number }>('/api/brewRecord/save', rec),
-  recordUpdate: (id: number, patch: { rating?: number | null; notes?: string }) =>
-    post<Record<string, never>>(`/api/brewRecord/update/${id}`, patch),
+  recordUpdate: (
+    id: number,
+    patch: {
+      rating?: number | null
+      notes?: string
+      beanName?: string | null
+      grindSetting?: string | null
+      waterTemp?: number | null
+      dripper?: string | null
+    },
+  ) => post<Record<string, never>>(`/api/brewRecord/update/${id}`, patch),
   recordDelete: (id: number) => post<Record<string, never>>(`/api/brewRecord/delete/${id}`),
 }

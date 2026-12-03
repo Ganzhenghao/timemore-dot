@@ -10,6 +10,7 @@ import { useSessionStore, SPACE_DOUBLE_TAP_MS } from '../stores/session'
 import { usePlansStore } from '../stores/plans'
 import { useModeStore } from '../stores/mode'
 import { useToastStore } from '../stores/toast'
+import { useAudioStore } from '../stores/audio'
 import BrewChart from '../components/BrewChart.vue'
 import ToggleSwitch from '../components/ToggleSwitch.vue'
 import PlanCueCard from '../components/PlanCueCard.vue'
@@ -31,6 +32,12 @@ const device = useDeviceStore()
 const session = useSessionStore()
 const plans = usePlansStore()
 const toast = useToastStore()
+const audio = useAudioStore()
+
+function toggleAudio(): void {
+  audio.enabled = !audio.enabled
+  if (audio.enabled) audio.unlock()
+}
 
 // 模式切换入口在顶栏（App.vue），这里只读共享状态
 const { mode } = storeToRefs(useModeStore())
@@ -161,6 +168,26 @@ interface PlanSegment {
 }
 
 const autoHintOpen = ref(false)
+const metaOpen = ref(false)
+const metaSummary = computed(() => {
+  const m = session.brewMeta
+  const parts = [
+    m.beanName.trim(),
+    m.grindSetting.trim(),
+    m.waterTemp != null ? `${m.waterTemp}°C` : '',
+    m.dripper.trim(),
+  ].filter(Boolean)
+  return parts.length ? parts.join(' · ') : '豆名 · 研磨 · 水温 · 滤杯'
+})
+function onWaterTempInput(e: Event): void {
+  const raw = (e.target as HTMLInputElement).value.trim()
+  if (!raw) {
+    session.brewMeta.waterTemp = null
+    return
+  }
+  const n = Number(raw)
+  if (Number.isFinite(n) && n >= 0 && n <= 100) session.brewMeta.waterTemp = Math.round(n * 10) / 10
+}
 const canEditRecipe = computed(() => {
   const st = session.session.state
   return st === 'idle' || st === 'stopped'
@@ -516,6 +543,72 @@ const stripInfo = computed(() => {
             <ToggleSwitch v-model="session.scaleTarget" label="按实际粉量换算注水目标" />
           </div>
 
+          <div class="meta-block">
+            <button
+              class="meta-toggle"
+              type="button"
+              :aria-expanded="metaOpen"
+              @click="metaOpen = !metaOpen"
+            >
+              <span class="r-label">参数</span>
+              <span class="meta-summary" :class="{ filled: metaSummary !== '豆名 · 研磨 · 水温 · 滤杯' }">{{ metaSummary }}</span>
+              <svg
+                class="meta-chev"
+                :class="{ open: metaOpen }"
+                width="10"
+                height="10"
+                viewBox="0 0 12 12"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.4"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M2.5 4.5 6 8l3.5-3.5" />
+              </svg>
+            </button>
+            <div v-if="metaOpen" class="meta-grid">
+              <input
+                v-model="session.brewMeta.beanName"
+                class="meta-input"
+                type="text"
+                maxlength="64"
+                placeholder="咖啡豆名"
+                aria-label="咖啡豆名"
+                :disabled="!canEditRecipe"
+              />
+              <input
+                v-model="session.brewMeta.grindSetting"
+                class="meta-input"
+                type="text"
+                maxlength="32"
+                placeholder="研磨度（如 C40 24格）"
+                aria-label="研磨度"
+                :disabled="!canEditRecipe"
+              />
+              <input
+                class="meta-input num"
+                type="text"
+                inputmode="decimal"
+                :value="session.brewMeta.waterTemp ?? ''"
+                placeholder="水温 °C（如 92）"
+                aria-label="水温"
+                :disabled="!canEditRecipe"
+                @change="onWaterTempInput"
+              />
+              <input
+                v-model="session.brewMeta.dripper"
+                class="meta-input"
+                type="text"
+                maxlength="32"
+                placeholder="滤杯（如 V60）"
+                aria-label="滤杯"
+                :disabled="!canEditRecipe"
+              />
+            </div>
+          </div>
+
           <div v-if="planBar" class="plan-bar" :class="{ active: planProgressActive }" role="img" :aria-label="planBarLabel">
             <span
               v-for="(seg, i) in planSegments"
@@ -653,6 +746,13 @@ const stripInfo = computed(() => {
           <span v-if="showFlow" class="chart-legend">
             <span class="flow-sample" aria-hidden="true"></span>流速 g/s
           </span>
+          <button
+            type="button"
+            class="flow-toggle"
+            :class="{ on: audio.enabled }"
+            :aria-pressed="audio.enabled"
+            @click="toggleAudio()"
+          >阶段提示音</button>
           <button
             type="button"
             class="flow-toggle"
@@ -976,6 +1076,76 @@ const stripInfo = computed(() => {
   background: #121212;
   border: 1px solid #232323;
   border-radius: 6px;
+}
+
+.meta-block {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid #1e1e1e;
+}
+
+.meta-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 0;
+  background: none;
+  border: 0;
+  color: var(--tx-mute);
+  cursor: pointer;
+  text-align: left;
+}
+
+.meta-summary {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--tx-faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.meta-summary.filled {
+  color: var(--tx-dim);
+}
+
+.meta-chev {
+  flex-shrink: 0;
+  transition: transform 0.15s ease;
+}
+
+.meta-chev.open {
+  transform: rotate(180deg);
+}
+
+.meta-grid {
+  margin-top: 8px;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.meta-input {
+  width: 100%;
+  min-width: 0;
+  padding: 5px 8px;
+  font-size: 12px;
+  color: var(--tx);
+  background: #181818;
+  border: 1px solid #2b2b2b;
+  border-radius: 4px;
+}
+
+.meta-input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.meta-input:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
 .recipe-head {

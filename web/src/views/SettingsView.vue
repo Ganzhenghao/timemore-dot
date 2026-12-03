@@ -7,9 +7,12 @@ import { onMounted, ref } from 'vue'
 import { api, type DbConfigView } from '../api/client'
 import { useDeviceStore } from '../stores/device'
 import { useToastStore } from '../stores/toast'
+import { useAudioStore } from '../stores/audio'
+import ToggleSwitch from '../components/ToggleSwitch.vue'
 
 const device = useDeviceStore()
 const toast = useToastStore()
+const audio = useAudioStore()
 
 // ── 数据库（只读） ───────────────────────────────────────────────────
 const dbConfig = ref<DbConfigView | null>(null)
@@ -26,6 +29,54 @@ onMounted(async () => {
 <template>
   <div class="settings">
     <h1>设置</h1>
+
+    <!-- 语音与提示音 -->
+    <section class="card" aria-labelledby="audio-title">
+      <h2 id="audio-title">语音与提示音</h2>
+      <p class="card-desc">
+        按计划手冲时，在步骤即将切换与到达起点时提供提示音或语音播报，减少盯屏。
+      </p>
+      <div class="db-info">
+        <div class="db-row">
+          <span class="k">总开关</span>
+          <ToggleSwitch v-model="audio.enabled" label="启用冲煮阶段提醒" />
+        </div>
+        <div class="db-row">
+          <span class="k">合成提示音</span>
+          <ToggleSwitch v-model="audio.beepEnabled" label="倒数滴答与阶段切换音" :disabled="!audio.enabled" />
+        </div>
+        <div class="db-row">
+          <span class="k">语音播报</span>
+          <ToggleSwitch v-model="audio.ttsEnabled" label="中文播报步骤名称与目标克重" :disabled="!audio.enabled" />
+        </div>
+        <div class="db-row">
+          <span class="k">提前提醒</span>
+          <select v-model.number="audio.leadSeconds" class="audio-select" :disabled="!audio.enabled" aria-label="提前提醒秒数">
+            <option :value="0">不提前</option>
+            <option :value="3">提前 3 秒</option>
+            <option :value="5">提前 5 秒</option>
+          </select>
+        </div>
+        <div class="db-row">
+          <span class="k">音量</span>
+          <input
+            v-model.number="audio.volume"
+            class="audio-range"
+            type="range"
+            min="0.1"
+            max="1"
+            step="0.1"
+            :disabled="!audio.enabled"
+            aria-label="提示音音量"
+          />
+          <span class="num">{{ Math.round(audio.volume * 100) }}%</span>
+        </div>
+        <div class="db-row">
+          <span class="k">测试</span>
+          <button class="btn tiny" type="button" @click="audio.testCue()">试听提醒</button>
+        </div>
+      </div>
+    </section>
 
     <!-- 数据库 -->
     <section class="card" aria-labelledby="db-title">

@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import {
+  PLAN_TEMPLATES,
   defaultPlan,
   effectiveSteps,
+  exportPlanJson,
   formatClock,
   idealFlowGps,
+  parseImportedPlans,
   planDurationS,
   scaleFor,
   scaledSteps,
@@ -225,5 +228,42 @@ describe('按实际粉量动态换算', () => {
     const raw = effectiveSteps(plan, 30, false)
     expect(raw).toBe(plan.steps)
     expect(targetAt(raw, 5)).toBeCloseTo(22.5, 5)
+  })
+})
+
+describe('内置模板与 JSON 导入导出', () => {
+  it('所有内置模板均通过步骤校验', () => {
+    expect(PLAN_TEMPLATES.length).toBeGreaterThanOrEqual(4)
+    for (const tpl of PLAN_TEMPLATES) {
+      expect(tpl.name.length).toBeGreaterThan(0)
+      expect(validateSteps(tpl.steps)).toBeNull()
+    }
+  })
+
+  it('exportPlanJson 与 parseImportedPlans 往返一致（单条与数组）', () => {
+    const one = exportPlanJson(defaultPlan())
+    const r1 = parseImportedPlans(one)
+    expect(r1.error).toBeUndefined()
+    expect(r1.plans).toHaveLength(1)
+    expect(r1.plans[0]?.name).toBe('经典三段式')
+
+    const many = exportPlanJson([...PLAN_TEMPLATES])
+    const r2 = parseImportedPlans(many)
+    expect(r2.error).toBeUndefined()
+    expect(r2.plans).toHaveLength(PLAN_TEMPLATES.length)
+  })
+
+  it('parseImportedPlans 拒绝非法 JSON 与无效步骤', () => {
+    expect(parseImportedPlans('{bad').error).toBeTruthy()
+    expect(parseImportedPlans('[]').error).toBeTruthy()
+    expect(parseImportedPlans(JSON.stringify({ name: '', steps: [] })).error).toBeTruthy()
+    expect(
+      parseImportedPlans(
+        JSON.stringify({
+          name: '坏计划',
+          steps: [{ type: 'pour', startS: 10, endS: 5, targetG: 40 }],
+        }),
+      ).error,
+    ).toBeTruthy()
   })
 })

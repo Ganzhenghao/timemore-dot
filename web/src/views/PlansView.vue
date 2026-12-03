@@ -5,11 +5,15 @@
  */
 import { computed, reactive, ref, watch } from 'vue'
 import { usePlansStore } from '../stores/plans'
+import { useToastStore } from '../stores/toast'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import BrewChart from '../components/BrewChart.vue'
 import {
+  PLAN_TEMPLATES,
   defaultPlan,
+  exportPlanJson,
   formatClock,
+  parseImportedPlans,
   planDurationS,
   targetCurve,
   validateSteps,
@@ -17,6 +21,9 @@ import {
 } from '../core/planModel'
 
 const plans = usePlansStore()
+const toast = useToastStore()
+const importInputEl = ref<HTMLInputElement | null>(null)
+const templateSelect = ref('')
 
 const editorOpen = ref(false)
 const editorEl = ref<HTMLDialogElement | null>(null)
@@ -54,11 +61,62 @@ function openCopy(plan: BrewPlan): void {
   editorOpen.value = true
 }
 
-function openTemplate(): void {
+function openTemplate(tpl?: BrewPlan): void {
   editingId.value = null
-  Object.assign(draft, JSON.parse(JSON.stringify(defaultPlan())))
+  Object.assign(draft, JSON.parse(JSON.stringify(tpl ?? defaultPlan())))
   editorError.value = ''
   editorOpen.value = true
+}
+
+function onTemplatePick(): void {
+  const idx = Number(templateSelect.value)
+  if (!Number.isInteger(idx) || !PLAN_TEMPLATES[idx]) return
+  openTemplate(PLAN_TEMPLATES[idx])
+  templateSelect.value = ''
+}
+
+function downloadJson(filename: string, content: string): void {
+  const blob = new Blob([content], { type: 'application/json;charset=utf-8' })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = filename
+  a.click()
+  URL.revokeObjectURL(url)
+}
+
+function exportOne(plan: BrewPlan): void {
+  downloadJson(`${plan.name.replace(/[/\\:*?"<>|]/g, '_')}.json`, exportPlanJson(plan))
+}
+
+function exportAll(): void {
+  if (plans.list.length === 0) {
+    toast.push('暂无可导出的计划', 'warn')
+    return
+  }
+  downloadJson('timemore-plans.json', exportPlanJson(plans.list))
+}
+
+async function onImportFile(e: Event): Promise<void> {
+  const input = e.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file) return
+  try {
+    const text = await file.text()
+    const { plans: imported, error } = parseImportedPlans(text)
+    if (error) {
+      toast.push(error, 'err')
+      return
+    }
+    let okCount = 0
+    for (const p of imported) {
+      if (await plans.save(p)) okCount++
+    }
+    if (okCount > 0) toast.push(`已导入 ${okCount} 个冲煮计划`, 'ok')
+  } catch (err) {
+    toast.push(`读取文件失败: ${(err as Error).message}`, 'err')
+  }
 }
 
 function addStep(): void {
@@ -111,8 +169,14 @@ async function confirmDelete(): Promise<void> {
     <header class="page-head">
       <h1>冲煮计划</h1>
       <div class="head-actions">
-        <button class="btn" @click="openTemplate()">从模板新建</button>
-        <button class="btn primary" @click="openCreate()">新建计划</button>
+        <select v-model="templateSelect" class="tpl-select" aria-label="从模板新建" @change="onTemplatePick">
+          <option value="" disabled>从模板新建…</option>
+          <option v-for="(t, i) in PLAN_TEMPLATES" :key="t.name" :value="String(i)">{{ t.name }}</option>
+        </select>
+        <button class="btn" type="button" @click="importInputEl?.click()">导入 JSON</button>
+        <button class="btn" type="button" :disabled="plans.list.length === 0" @click="exportAll()">导出全部</button>
+        <button class="btn primary" type="button" @click="openCreate()">新建计划</button>
+        <input ref="importInputEl" type="file" accept=".json,application/json" hidden @change="onImportFile" />
       </div>
     </header>
 
@@ -146,6 +210,7 @@ async function confirmDelete(): Promise<void> {
         <div class="card-actions">
           <button class="btn tiny" @click="openEdit(p)">编辑</button>
           <button class="btn tiny" @click="openCopy(p)">复制</button>
+          <button class="btn tiny" @click="exportOne(p)">导出</button>
           <button class="btn tiny danger" @click="deletingId = p.id; deleteConfirm = true">删除</button>
         </div>
       </li>
@@ -267,7 +332,19 @@ async function confirmDelete(): Promise<void> {
 
 .head-actions {
   display: flex;
-  gap: 10px;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.tpl-select {
+  padding: 6px 10px;
+  font-size: 13px;
+  color: var(--tx);
+  background: var(--bg-1);
+  border: 1px solid var(--bd);
+  border-radius: 4px;
+  cursor: pointer;
 }
 
 .empty {
