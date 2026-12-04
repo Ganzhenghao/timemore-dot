@@ -1,14 +1,15 @@
 <script setup lang="ts">
 /**
- * 历史冲煮记录：分页表格 + 详情（曲线 + 计划对比 + 评分备注编辑 + 删除）。
- * 表格遵循语义化 thead/th；删除需确认。
+ * 历史冲煮记录：主从双栏（左侧分页表格 + 右侧详情）。
+ * 详情含曲线 + 计划对比 + 评分备注编辑 + 删除；表格遵循语义化 thead/th；删除需确认。
  */
-import { computed, onMounted, ref } from 'vue'
+import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref } from 'vue'
 import { api, type BrewRecordDetail, type BrewRecordRow } from '../api/client'
 import { useToastStore } from '../stores/toast'
 import { usePlansStore } from '../stores/plans'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import BrewChart from '../components/BrewChart.vue'
+import HistoryPager from '../components/HistoryPager.vue'
 import ToggleSwitch from '../components/ToggleSwitch.vue'
 import { effectiveSteps, formatClock, scaleFor, targetCurve } from '../core/planModel'
 import type { SessionSample } from '../core/brewSession'
@@ -16,11 +17,23 @@ import type { SessionSample } from '../core/brewSession'
 const toast = useToastStore()
 const plans = usePlansStore()
 
+/** 每页条数可选项；上限 50 与后端 pageQuery 的 size 限制一致 */
+const SIZE_OPTIONS = [10, 20, 50]
+const SIZE_STORAGE_KEY = 'history:pageSize'
+
+function readStoredSize(): number {
+  const raw = Number(localStorage.getItem(SIZE_STORAGE_KEY))
+  return SIZE_OPTIONS.includes(raw) ? raw : 10
+}
+
 const rows = ref<BrewRecordRow[]>([])
 const total = ref(0)
 const page = ref(1)
-const size = 10
+const size = ref(readStoredSize())
 const loading = ref(false)
+/** 递增令牌：连续翻页/跳页时丢弃过期的查询响应，避免旧结果覆盖新结果 */
+let loadToken = 0
+const tableWrapRef = ref<HTMLElement | null>(null)
 
 // 筛选条件
 const filterPlanId = ref<number | ''>('')
@@ -51,35 +64,72 @@ const dripperDraft = ref('')
 const deleteConfirm = ref(false)
 const deletingId = ref<number | null>(null)
 
-const totalPages = computed(() => Math.max(1, Math.ceil(total.value / size)))
+const totalPages = computed(() => Math.max(1, Math.ceil(total.value / size.value)))
 const hasFilter = computed(
   () => filterPlanId.value !== '' || filterBean.value.trim() !== '' || filterStartDate.value !== '' || filterEndDate.value !== '',
 )
+/** 库里一条记录都没有（区别于「筛选后无结果」），右栏给首次使用引导而不是「未选择」 */
+const noRecordsAtAll = computed(() => total.value === 0 && !hasFilter.value && !loading.value)
 
 function parseSamples(raw: BrewRecordDetail['samples']): SessionSample[] {
   return raw ? raw.t.map((t, i) => ({ t, w: raw.w[i]! / 10, f: raw.f[i]! / 10 })) : []
 }
 
 async function load(): Promise<void> {
+  const token = ++loadToken
   loading.value = true
   try {
     const startDate = filterStartDate.value ? new Date(`${filterStartDate.value}T00:00:00`).getTime() : undefined
     const endDate = filterEndDate.value ? new Date(`${filterEndDate.value}T23:59:59.999`).getTime() : undefined
     const r = await api.recordPageQuery({
       page: page.value,
-      size,
+      size: size.value,
       planId: filterPlanId.value === '' ? undefined : filterPlanId.value,
       beanName: filterBean.value.trim() || undefined,
       startDate: Number.isFinite(startDate) ? startDate : undefined,
       endDate: Number.isFinite(endDate) ? endDate : undefined,
     })
+    if (token !== loadToken) return
     rows.value = r.list
     total.value = r.total
+    // 删除当前页末条或筛选收窄后页码可能越界，回退到最后一页重查一次，避免停在空页
+    const last = Math.max(1, Math.ceil(r.total / size.value))
+    if (page.value > last) {
+      page.value = last
+      await load()
+    }
   } catch (e) {
-    toast.push(`加载历史失败: ${(e as Error).message}`, 'err')
+    if (token === loadToken) toast.push(`加载历史失败: ${(e as Error).message}`, 'err')
   } finally {
-    loading.value = false
+    if (token === loadToken) loading.value = false
   }
+}
+
+/** 翻页后回到表格顶部：滚动容器是表格包裹层，不是 window */
+function scrollTableTop(): void {
+  if (tableWrapRef.value) tableWrapRef.value.scrollTop = 0
+}
+
+function goPage(next: number): void {
+  const target = Math.min(totalPages.value, Math.max(1, next))
+  if (target === page.value) return
+  page.value = target
+  scrollTableTop()
+  void load()
+}
+
+function changeSize(next: number): void {
+  if (!SIZE_OPTIONS.includes(next) || next === size.value) return
+  size.value = next
+  page.value = 1
+  localStorage.setItem(SIZE_STORAGE_KEY, String(next))
+  scrollTableTop()
+  void load()
+}
+
+function onPagerChange(payload: { page?: number; size?: number }): void {
+  if (payload.size != null) changeSize(payload.size)
+  else if (payload.page != null) goPage(payload.page)
 }
 
 function applyFilter(): void {
@@ -100,7 +150,9 @@ function resetFilter(): void {
   applyFilter()
 }
 
-onMounted(load)
+onMounted(() => {
+  void load()
+})
 
 async function openDetail(row: BrewRecordRow): Promise<void> {
   try {
@@ -142,6 +194,24 @@ async function toggleCompare(row: BrewRecordRow): Promise<void> {
     toast.push(`加载对比记录失败: ${(e as Error).message}`, 'err')
   }
 }
+
+/** 关闭详情：窄屏收起滑出面板，宽屏回到占位提示 */
+function closeDetail(): void {
+  detail.value = null
+  detailRow.value = null
+  compareDetail.value = null
+}
+
+function onKeydown(e: KeyboardEvent): void {
+  // 删除确认框自身用原生 dialog 处理 Esc，避免连带清掉详情
+  if (e.key !== 'Escape' || deleteConfirm.value || !detailRow.value) return
+  closeDetail()
+}
+
+// 视图被 KeepAlive 缓存，仅在激活期间监听 Esc，避免其他标签页按键影响历史详情
+onActivated(() => window.addEventListener('keydown', onKeydown))
+onDeactivated(() => window.removeEventListener('keydown', onKeydown))
+onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 
 async function savePatch(): Promise<void> {
   if (!detailRow.value) return
@@ -232,171 +302,210 @@ const detailScaleHint = computed(() => {
 
 <template>
   <div class="history">
-    <header class="page-head">
-      <h1>历史冲煮记录</h1>
-      <span class="total num">{{ total }} 条</span>
-    </header>
+    <div class="history-main">
+      <header class="page-head">
+        <h1>历史冲煮记录</h1>
+        <span class="total num">{{ total }} 条</span>
+      </header>
 
-    <div class="filter-bar" role="search" aria-label="筛选历史记录">
-      <select v-model="filterPlanId" class="filter-control" aria-label="按计划筛选" @change="applyFilter">
-        <option value="">全部计划</option>
-        <option v-for="p in plans.list" :key="p.id" :value="p.id">{{ p.name }}</option>
-      </select>
-      <input
-        v-model="filterBean"
-        class="filter-control"
-        type="text"
-        placeholder="搜索豆名…"
-        aria-label="按豆名搜索"
-        @input="onBeanFilterInput"
-      />
-      <input
-        v-model="filterStartDate"
-        class="filter-control num"
-        type="date"
-        aria-label="开始日期"
-        @change="applyFilter"
-      />
-      <span class="filter-sep">至</span>
-      <input
-        v-model="filterEndDate"
-        class="filter-control num"
-        type="date"
-        aria-label="结束日期"
-        @change="applyFilter"
-      />
-      <button v-if="hasFilter" class="btn tiny" type="button" @click="resetFilter">重置</button>
-    </div>
-
-    <div v-if="rows.length === 0 && !loading" class="empty">{{ hasFilter ? '没有符合条件的记录' : '还没有冲煮记录' }}</div>
-
-    <table v-else class="table">
-      <thead>
-        <tr>
-          <th>时间</th>
-          <th>豆名</th>
-          <th>时长</th>
-          <th>粉量</th>
-          <th>总水量</th>
-          <th>峰值流速</th>
-          <th>计划</th>
-          <th>评分</th>
-          <th>对比</th>
-        </tr>
-      </thead>
-      <tbody>
-        <tr
-          v-for="r in rows"
-          :key="r.id"
-          :class="{ active: detailRow?.id === r.id, comparing: compareDetail?.id === r.id }"
-          @click="openDetail(r)"
-        >
-          <td class="num">{{ fmtDate(r.startedAt) }}</td>
-          <td class="bean-cell">{{ r.beanName ?? '—' }}</td>
-          <td class="num">{{ fmtDuration(r.durationMs) }}</td>
-          <td class="num">{{ r.coffeeWeight ?? '—' }}</td>
-          <td class="num">{{ r.waterTotal != null ? r.waterTotal.toFixed(1) : '—' }}</td>
-          <td class="num">{{ r.peakFlow != null ? r.peakFlow.toFixed(1) + ' g/s' : '—' }}</td>
-          <td>{{ r.planName ?? plans.list.find((p) => p.id === r.planId)?.name ?? '—' }}</td>
-          <td class="num">{{ r.rating ? '★'.repeat(r.rating) : '—' }}</td>
-          <td @click.stop>
-            <button
-              class="btn tiny"
-              :class="{ primary: compareDetail?.id === r.id }"
-              type="button"
-              :disabled="detailRow?.id === r.id"
-              @click="toggleCompare(r)"
-            >
-              {{ compareDetail?.id === r.id ? '对比中' : '对比' }}
-            </button>
-          </td>
-        </tr>
-      </tbody>
-    </table>
-
-    <div class="pager">
-      <button class="btn tiny" :disabled="page <= 1" @click="page--; load()">上一页</button>
-      <span class="num">{{ page }} / {{ totalPages }}</span>
-      <button class="btn tiny" :disabled="page >= totalPages" @click="page++; load()">下一页</button>
-    </div>
-
-    <!-- 详情 -->
-    <section v-if="detail && detailRow" class="detail" aria-label="记录详情">
-      <div class="detail-head">
-        <h2>{{ fmtDate(detailRow.startedAt) }}</h2>
-        <div class="detail-head-actions">
-          <button class="btn tiny" :class="{ primary: showFlow }" type="button" @click="showFlow = !showFlow">
-            流速曲线
-          </button>
-          <button class="btn tiny danger" @click="deletingId = detailRow.id; deleteConfirm = true">删除记录</button>
-        </div>
-      </div>
-      <div v-if="compareDetail" class="compare-banner">
-        <span class="compare-dot" aria-hidden="true"></span>
-        <span>
-          对比：<strong class="num">{{ fmtDate(compareDetail.row.startedAt) }}</strong>
-          · 粉 {{ compareDetail.row.coffeeWeight ?? '—' }}g · 水 {{ compareDetail.row.waterTotal ?? '—' }}g · 时长
-          {{ fmtDuration(compareDetail.row.durationMs) }}
-        </span>
-        <button class="btn tiny" type="button" @click="compareDetail = null">取消对比</button>
-      </div>
-      <div v-if="detailPlan" class="detail-scale">
-        <ToggleSwitch
-          v-model="historyScaleTarget"
-          label="按本记录粉量换算目标曲线"
-          :disabled="detailScale == null"
-        />
-        <span class="detail-scale-hint">{{ detailScaleHint }}</span>
-      </div>
-      <BrewChart
-        :samples="detail.samples"
-        :compare-samples="compareDetail?.samples ?? null"
-        :compare-label="compareDetail ? fmtDate(compareDetail.row.startedAt).slice(5) : '对比'"
-        :target-curve="detailTargetCurve"
-        :steps="detailStepsForChart"
-        :show-flow="showFlow"
-        :height="260"
-      />
-
-      <div class="detail-grid">
-        <div class="d-item"><span>时长</span><b class="num">{{ fmtDuration(detailRow.durationMs) }}</b></div>
-        <div class="d-item"><span>粉量</span><b class="num">{{ detailRow.coffeeWeight ?? '—' }} g</b></div>
-        <div class="d-item"><span>总水量</span><b class="num">{{ detailRow.waterTotal ?? '—' }} g</b></div>
-        <div class="d-item"><span>峰值流速</span><b class="num">{{ detailRow.peakFlow ?? '—' }} g/s</b></div>
-        <div class="d-item"><span>平均流速</span><b class="num">{{ detailRow.avgFlow ?? '—' }} g/s</b></div>
-        <div class="d-item"><span>计划</span><b>{{ detail.planName ?? '—' }}</b></div>
-      </div>
-
-      <div class="detail-meta-edit">
-        <label class="meta-field">
-          <span>豆名</span>
-          <input v-model="beanDraft" type="text" maxlength="64" placeholder="如 埃塞 耶加雪菲" />
-        </label>
-        <label class="meta-field">
-          <span>研磨度</span>
-          <input v-model="grindDraft" type="text" maxlength="32" placeholder="如 C40 24格" />
-        </label>
-        <label class="meta-field">
-          <span>水温 (°C)</span>
-          <input v-model="tempDraft" class="num" type="text" inputmode="decimal" placeholder="如 92" />
-        </label>
-        <label class="meta-field">
-          <span>滤杯</span>
-          <input v-model="dripperDraft" type="text" maxlength="32" placeholder="如 V60" />
-        </label>
-      </div>
-
-      <div class="detail-notes">
-        <label for="detail-rating">评分</label>
-        <select id="detail-rating" v-model.number="ratingDraft">
-          <option :value="0">未评分</option>
-          <option v-for="n in 5" :key="n" :value="n">{{ '★'.repeat(n) }}</option>
+      <div class="filter-bar" role="search" aria-label="筛选历史记录">
+        <select v-model="filterPlanId" class="filter-control" aria-label="按计划筛选" @change="applyFilter">
+          <option value="">全部计划</option>
+          <option v-for="p in plans.list" :key="p.id" :value="p.id">{{ p.name }}</option>
         </select>
-        <label for="detail-notes">备注</label>
-        <textarea id="detail-notes" v-model="notesDraft" rows="2" maxlength="2000"></textarea>
-        <button class="btn primary tiny" @click="savePatch()">保存</button>
+        <input
+          v-model="filterBean"
+          class="filter-control"
+          type="text"
+          placeholder="搜索豆名…"
+          aria-label="按豆名搜索"
+          @input="onBeanFilterInput"
+        />
+        <input
+          v-model="filterStartDate"
+          class="filter-control num"
+          type="date"
+          aria-label="开始日期"
+          @change="applyFilter"
+        />
+        <span class="filter-sep">至</span>
+        <input
+          v-model="filterEndDate"
+          class="filter-control num"
+          type="date"
+          aria-label="结束日期"
+          @change="applyFilter"
+        />
+        <button v-if="hasFilter" class="btn tiny" type="button" @click="resetFilter">重置</button>
       </div>
-    </section>
+
+      <div ref="tableWrapRef" class="table-wrap">
+        <p v-if="rows.length === 0 && !loading" class="empty">
+          {{ hasFilter ? '没有符合条件的记录' : '还没有冲煮记录' }}
+        </p>
+        <table v-else class="table">
+          <thead>
+            <tr>
+              <th>时间</th>
+              <th>豆名</th>
+              <th>时长</th>
+              <th>粉 / 水</th>
+              <th>计划</th>
+              <th>对比</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr
+              v-for="r in rows"
+              :key="r.id"
+              :class="{ active: detailRow?.id === r.id, comparing: compareDetail?.id === r.id }"
+              @click="openDetail(r)"
+            >
+              <td>
+                <button
+                  class="row-select num"
+                  type="button"
+                  :aria-current="detailRow?.id === r.id ? 'true' : undefined"
+                  @click.stop="openDetail(r)"
+                >
+                  {{ fmtDate(r.startedAt) }}
+                </button>
+              </td>
+              <td class="bean-cell">{{ r.beanName ?? '—' }}</td>
+              <td class="num">{{ fmtDuration(r.durationMs) }}</td>
+              <td class="num">
+                {{ r.coffeeWeight ?? '—' }} / {{ r.waterTotal != null ? r.waterTotal.toFixed(1) : '—' }}
+              </td>
+              <td>{{ r.planName ?? plans.list.find((p) => p.id === r.planId)?.name ?? '—' }}</td>
+              <td @click.stop>
+                <button
+                  class="btn tiny"
+                  :class="{ primary: compareDetail?.id === r.id }"
+                  type="button"
+                  :disabled="detailRow?.id === r.id"
+                  @click="toggleCompare(r)"
+                >
+                  {{ compareDetail?.id === r.id ? '对比中' : '对比' }}
+                </button>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <HistoryPager :page="page" :size="size" :total="total" :loading="loading" @change="onPagerChange" />
+    </div>
+
+    <!-- 详情：宽屏为右侧栏，窄屏为右侧滑出面板 -->
+    <aside class="history-detail" :class="{ open: !!(detail && detailRow) }" aria-label="记录详情">
+      <section v-if="detail && detailRow" class="detail">
+        <div class="detail-head">
+          <h2>{{ fmtDate(detailRow.startedAt) }}</h2>
+          <div class="detail-head-actions">
+            <button class="btn tiny" :class="{ primary: showFlow }" type="button" @click="showFlow = !showFlow">
+              流速曲线
+            </button>
+            <button
+              class="btn tiny danger"
+              type="button"
+              @click="deletingId = detailRow.id; deleteConfirm = true"
+            >
+              删除记录
+            </button>
+            <button class="btn tiny detail-close" type="button" aria-label="关闭详情" @click="closeDetail">
+              关闭
+            </button>
+          </div>
+        </div>
+        <div v-if="compareDetail" class="compare-banner">
+          <span class="compare-dot" aria-hidden="true"></span>
+          <span>
+            对比：<strong class="num">{{ fmtDate(compareDetail.row.startedAt) }}</strong>
+            · 粉 {{ compareDetail.row.coffeeWeight ?? '—' }}g · 水 {{ compareDetail.row.waterTotal ?? '—' }}g · 时长
+            {{ fmtDuration(compareDetail.row.durationMs) }}
+          </span>
+          <button class="btn tiny" type="button" @click="compareDetail = null">取消对比</button>
+        </div>
+        <div v-if="detailPlan" class="detail-scale">
+          <ToggleSwitch
+            v-model="historyScaleTarget"
+            label="按本记录粉量换算目标曲线"
+            :disabled="detailScale == null"
+          />
+          <span class="detail-scale-hint">{{ detailScaleHint }}</span>
+        </div>
+        <BrewChart
+          :samples="detail.samples"
+          :compare-samples="compareDetail?.samples ?? null"
+          :compare-label="compareDetail ? fmtDate(compareDetail.row.startedAt).slice(5) : '对比'"
+          :target-curve="detailTargetCurve"
+          :steps="detailStepsForChart"
+          :show-flow="showFlow"
+          :height="220"
+        />
+
+        <div class="detail-grid">
+          <div class="d-item"><span>时长</span><b class="num">{{ fmtDuration(detailRow.durationMs) }}</b></div>
+          <div class="d-item"><span>粉量</span><b class="num">{{ detailRow.coffeeWeight ?? '—' }} g</b></div>
+          <div class="d-item"><span>总水量</span><b class="num">{{ detailRow.waterTotal ?? '—' }} g</b></div>
+          <div class="d-item"><span>峰值流速</span><b class="num">{{ detailRow.peakFlow ?? '—' }} g/s</b></div>
+          <div class="d-item"><span>平均流速</span><b class="num">{{ detailRow.avgFlow ?? '—' }} g/s</b></div>
+          <div class="d-item"><span>计划</span><b>{{ detail.planName ?? '—' }}</b></div>
+        </div>
+
+        <div class="detail-meta-edit">
+          <label class="meta-field">
+            <span>豆名</span>
+            <input v-model="beanDraft" type="text" maxlength="64" placeholder="如 埃塞 耶加雪菲" />
+          </label>
+          <label class="meta-field">
+            <span>研磨度</span>
+            <input v-model="grindDraft" type="text" maxlength="32" placeholder="如 C40 24格" />
+          </label>
+          <label class="meta-field">
+            <span>水温 (°C)</span>
+            <input v-model="tempDraft" class="num" type="text" inputmode="decimal" placeholder="如 92" />
+          </label>
+          <label class="meta-field">
+            <span>滤杯</span>
+            <input v-model="dripperDraft" type="text" maxlength="32" placeholder="如 V60" />
+          </label>
+        </div>
+
+        <div class="detail-notes">
+          <label class="notes-field">
+            <span>评分</span>
+            <select v-model.number="ratingDraft">
+              <option :value="0">未评分</option>
+              <option v-for="n in 5" :key="n" :value="n">{{ '★'.repeat(n) }}</option>
+            </select>
+          </label>
+          <label class="notes-field">
+            <span>备注</span>
+            <textarea v-model="notesDraft" rows="3" maxlength="2000"></textarea>
+          </label>
+          <button class="btn primary tiny" type="button" @click="savePatch()">保存</button>
+        </div>
+      </section>
+      <div v-else class="detail-empty">
+        <svg class="detail-empty-icon" viewBox="0 0 64 44" aria-hidden="true" focusable="false">
+          <path class="detail-empty-axis" d="M2 42H62" />
+          <path class="detail-empty-curve" d="M6 40 14 28h10l10-14h12l8 10" />
+          <circle class="detail-empty-dot" cx="14" cy="28" r="2.2" />
+          <circle class="detail-empty-dot" cx="34" cy="14" r="2.2" />
+          <circle class="detail-empty-dot" cx="54" cy="24" r="2.2" />
+        </svg>
+        <template v-if="noRecordsAtAll">
+          <span class="detail-empty-title">还没有冲煮记录</span>
+          <span class="detail-empty-hint">在「称量」页完成一次冲煮并保存后，就能在这里复盘曲线、参数与评分备注</span>
+        </template>
+        <template v-else>
+          <span class="detail-empty-title">未选择记录</span>
+          <span class="detail-empty-hint">点击左侧任意一行，查看这条冲煮的曲线、参数与评分备注</span>
+          <span class="detail-empty-keys">键盘：<kbd>Tab</kbd> 选中时间列后按 <kbd>Enter</kbd></span>
+        </template>
+      </div>
+    </aside>
 
     <ConfirmDialog
       v-model:open="deleteConfirm"
@@ -411,12 +520,103 @@ const detailScaleHint = computed(() => {
 
 <style scoped>
 .history {
-  padding: 24px 32px;
-  max-width: 960px;
+  position: relative;
+  height: 100%;
+  max-width: 1400px;
   margin: 0 auto;
+  padding: 20px 24px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(360px, 420px);
+  grid-template-rows: minmax(0, 1fr);
+  gap: 20px;
+}
+
+/* 左栏：页头 + 筛选 + 可滚动表格 + 常驻分页器 */
+.history-main {
   display: flex;
   flex-direction: column;
-  gap: 20px;
+  gap: 14px;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* 右栏：详情独立滚动，不随表格滚动 */
+.history-detail {
+  min-height: 0;
+  overflow: auto;
+  background: var(--bg-soft);
+  border: 1px solid var(--bd);
+  border-radius: 6px;
+}
+
+/* 空态：垂直居中，用与详情曲线同形的示意图标说明这里会出现什么 */
+.detail-empty {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 24px;
+  text-align: center;
+}
+
+.detail-empty-icon {
+  width: 80px;
+  height: 55px;
+  margin-bottom: 4px;
+}
+
+.detail-empty-axis {
+  fill: none;
+  stroke: var(--bd-strong);
+  stroke-width: 1;
+}
+
+.detail-empty-curve {
+  fill: none;
+  stroke: var(--tx-faint);
+  stroke-width: 1.6;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+.detail-empty-dot {
+  fill: var(--ac);
+  opacity: 0.55;
+}
+
+.detail-empty-title {
+  font-size: 14px;
+  color: var(--tx);
+}
+
+.detail-empty-hint {
+  max-width: 340px;
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--tx-mute);
+  text-wrap: balance;
+}
+
+.detail-empty-keys {
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--tx-mute);
+}
+
+.detail-empty-keys kbd {
+  padding: 1px 5px;
+  font-family: var(--num-font);
+  font-size: 11px;
+  color: var(--tx);
+  background: var(--bg-raise);
+  border: 1px solid var(--bd);
+  border-radius: 3px;
+}
+
+.detail-close {
+  display: none;
 }
 
 .page-head {
@@ -499,7 +699,7 @@ tr.comparing {
 
 .detail-meta-edit {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
 }
 
@@ -526,21 +726,30 @@ tr.comparing {
   padding: 60px 0;
 }
 
+.table-wrap {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  border: 1px solid var(--bd);
+  border-radius: 6px;
+}
+
 .table {
   width: 100%;
   border-collapse: collapse;
-  border: 1px solid var(--bd);
-  border-radius: 6px;
-  overflow: hidden;
 }
 
 .table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
   text-align: left;
   font-size: 11px;
   letter-spacing: 0.1em;
   color: var(--tx-mute);
   text-transform: uppercase;
   background: var(--bg-soft);
+  border-bottom: 1px solid var(--bd);
   padding: 10px 14px;
   font-weight: 400;
 }
@@ -564,23 +773,11 @@ tr.comparing {
   background: rgba(200, 169, 110, 0.08);
 }
 
-.pager {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  justify-content: center;
-  color: var(--tx-mute);
-  font-size: 12px;
-}
-
 .detail {
-  border: 1px solid var(--bd);
-  border-radius: 6px;
-  background: var(--bg-soft);
-  padding: 18px 20px;
+  padding: 16px 18px;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 14px;
 }
 
 .detail-head {
@@ -613,7 +810,7 @@ tr.comparing {
 
 .detail-grid {
   display: grid;
-  grid-template-columns: repeat(6, 1fr);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 1px;
   background: var(--bd);
   border: 1px solid var(--bd);
@@ -643,19 +840,21 @@ tr.comparing {
 }
 
 .detail-notes {
-  display: grid;
-  grid-template-columns: auto 100px auto 1fr auto;
+  display: flex;
+  flex-direction: column;
   gap: 10px;
-  align-items: center;
 }
 
-.detail-notes label {
+.notes-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
   font-size: 12px;
   color: var(--tx-mute);
 }
 
-.detail-notes select,
-.detail-notes textarea {
+.notes-field select,
+.notes-field textarea {
   background: var(--bg-raise);
   border: 1px solid var(--bd-strong);
   border-radius: 4px;
@@ -664,8 +863,16 @@ tr.comparing {
   font-size: 13px;
 }
 
-.detail-notes textarea {
+.notes-field select {
+  max-width: 140px;
+}
+
+.notes-field textarea {
   resize: vertical;
+}
+
+.detail-notes .btn {
+  align-self: flex-end;
 }
 
 .btn {
@@ -698,5 +905,33 @@ tr.comparing {
 .btn:disabled {
   opacity: 0.35;
   cursor: not-allowed;
+}
+
+/* 窄屏：单列表格，详情降级为右侧滑出面板（无遮罩，表格仍可点行切换） */
+@media (max-width: 1180px) {
+  .history {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .history-detail {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 5;
+    display: none;
+    width: min(420px, 100%);
+    border-width: 0 0 0 1px;
+    border-radius: 0;
+    box-shadow: -14px 0 36px rgba(0, 0, 0, 0.55);
+  }
+
+  .history-detail.open {
+    display: block;
+  }
+
+  .detail-close {
+    display: inline-block;
+  }
 }
 </style>

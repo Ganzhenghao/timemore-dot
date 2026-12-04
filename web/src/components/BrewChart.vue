@@ -119,10 +119,11 @@ function draw(): void {
       const x1 = sc.px(g.endS)
       ctx.fillStyle = 'rgba(122,207,224,0.04)'
       ctx.fillRect(x0, top, x1 - x0, bottom - top)
-      if (x1 - x0 > 40) {
+      ctx.font = '11px system-ui'
+      ctx.textAlign = 'left'
+      // 标签放不下整条带（或会越出绘图区右缘）时不画，避免窄容器下压到相邻带
+      if (x1 - x0 > 40 && x0 + 4 + ctx.measureText('间隙').width <= Math.min(x1 - 2, w - sc.padR)) {
         ctx.fillStyle = MUT
-        ctx.font = '11px system-ui'
-        ctx.textAlign = 'left'
         ctx.fillText('间隙', x0 + 4, 16)
       }
     }
@@ -145,10 +146,11 @@ function draw(): void {
       ctx.stroke()
       // 步骤标签（pour 显示目标克重）
       const label = s.label ?? (s.type === 'pour' ? `注水→${s.targetG}g` : '停顿')
-      ctx.fillStyle = isCurrent ? AC : MUT
       ctx.font = '11px system-ui'
       ctx.textAlign = 'left'
-      if (x1 - x0 > 40) {
+      // 同间隙带：标签超出带宽或绘图区右缘时不画，窄容器下避免相邻标签互相侵入
+      if (x1 - x0 > 40 && x0 + 4 + ctx.measureText(label).width <= Math.min(x1 - 2, w - sc.padR)) {
+        ctx.fillStyle = isCurrent ? AC : MUT
         ctx.fillText(label, x0 + 4, 16)
       }
     }
