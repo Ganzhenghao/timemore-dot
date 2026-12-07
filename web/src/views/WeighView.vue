@@ -1,14 +1,12 @@
 <script setup lang="ts">
 /**
- * 称量视图：标准模式（称重/去皮）与手冲模式（计时/流速/粉水比/曲线/计划执行）。
+ * 称量视图：手冲工作台（计时/流速/粉水比/曲线/计划执行）。
  * 双击空格开始计时（输入框等可编辑元素聚焦时忽略）。
  */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { storeToRefs } from 'pinia'
 import { useDeviceStore } from '../stores/device'
 import { useSessionStore, SPACE_DOUBLE_TAP_MS } from '../stores/session'
 import { usePlansStore } from '../stores/plans'
-import { useModeStore } from '../stores/mode'
 import { useToastStore } from '../stores/toast'
 import { useAudioStore } from '../stores/audio'
 import BrewChart from '../components/BrewChart.vue'
@@ -47,10 +45,7 @@ function toggleAudio(): void {
   if (audio.enabled) audio.unlock()
 }
 
-// 模式切换入口在顶栏（App.vue），这里只读共享状态
-const { mode } = storeToRefs(useModeStore())
-
-// ── 双击空格开始计时（手动触发，两种自动模式都可用） ──────────────────────
+// ── 双击空格开始计时（手动触发） ──────────────────────────────────────
 let lastSpaceAt = 0
 function onKeydown(e: KeyboardEvent): void {
   if (e.code !== 'Space') return
@@ -412,7 +407,7 @@ const stripInfo = computed(() => {
   </div>
 
   <!-- 已连接 -->
-  <div v-else class="weigh" :class="{ standard: mode === 'standard' }">
+  <div v-else class="weigh">
     <!-- 左栏：称量 -->
     <section class="pane scale-pane" aria-label="称量">
       <div class="weight-block">
@@ -422,94 +417,88 @@ const stripInfo = computed(() => {
         <div v-if="device.overload" class="overload-tip">过载</div>
       </div>
 
-      <!-- 标准模式：仅称重 + 归零 -->
-      <button v-if="mode === 'standard'" class="btn primary big" @click="device.tare()">归零</button>
+      <div class="timer-block">
+        <div class="timer-label">计时</div>
+        <div class="timer-value num" :class="{ on: session.running }">{{ session.timerText }}</div>
+      </div>
 
-      <!-- 手冲模式 -->
-      <template v-else>
-        <div class="timer-block">
-          <div class="timer-label">计时</div>
-          <div class="timer-value num" :class="{ on: session.running }">{{ session.timerText }}</div>
+      <div class="metrics">
+        <div class="metric">
+          <span class="m-label">流速</span>
+          <span class="m-value num">{{ device.smoothedFlowGps.toFixed(1) }}</span>
+          <span class="m-unit">g/s</span>
         </div>
-
-        <div class="metrics">
-          <div class="metric">
-            <span class="m-label">流速</span>
-            <span class="m-value num">{{ device.smoothedFlowGps.toFixed(1) }}</span>
-            <span class="m-unit">g/s</span>
-          </div>
-          <div class="metric">
-            <span class="m-label">注水量</span>
-            <span class="m-value num">{{ session.waterG.toFixed(1) }}</span>
-            <span class="m-unit">g</span>
-          </div>
-          <div class="metric">
-            <span class="m-label">粉水比</span>
-            <span class="m-value num">{{ ratioText }}</span>
-          </div>
+        <div class="metric">
+          <span class="m-label">注水量</span>
+          <span class="m-value num">{{ session.waterG.toFixed(1) }}</span>
+          <span class="m-unit">g</span>
         </div>
+        <div class="metric">
+          <span class="m-label">粉水比</span>
+          <span class="m-value num">{{ ratioText }}</span>
+        </div>
+      </div>
 
-        <!-- 冲煮配方摘要卡（支持方案 A 轻抽屉 / 方案 B 双态工作台即时切换） -->
-        <PourRecipeCard
-          :config-mode="pourConfigMode"
-          :plan="session.selectedPlan"
-          :steps="session.selectedSteps"
-          :coffee-weight="session.coffeeWeight"
-          :scale-target="session.scaleTarget"
-          :brew-meta="session.brewMeta"
-          :can-edit="canEditRecipe"
-          :progress-active="planProgressActive"
-          :elapsed-s="planElapsedS"
-          :live-weight-g="device.displayWeightG"
-          @update:config-mode="setPourConfigMode"
-          @open-config="openRecipeConfig"
-          @weigh-coffee="session.setCoffee()"
-        />
+      <!-- 冲煮配方摘要卡（支持方案 A 轻抽屉 / 方案 B 双态工作台即时切换） -->
+      <PourRecipeCard
+        :config-mode="pourConfigMode"
+        :plan="session.selectedPlan"
+        :steps="session.selectedSteps"
+        :coffee-weight="session.coffeeWeight"
+        :scale-target="session.scaleTarget"
+        :brew-meta="session.brewMeta"
+        :can-edit="canEditRecipe"
+        :progress-active="planProgressActive"
+        :elapsed-s="planElapsedS"
+        :live-weight-g="device.displayWeightG"
+        @update:config-mode="setPourConfigMode"
+        @open-config="openRecipeConfig"
+        @weigh-coffee="session.setCoffee()"
+      />
 
-        <!-- 主操作：绑定选中计划后预备；运行中暂停，预备中取消 -->
-        <button
-          class="primary-action"
-          :class="{ live: session.running, arming: session.arming }"
-          type="button"
-          @click="session.primaryAction()"
-        >
-          <span class="p-main">{{ primaryMain }}</span>
-          <span class="p-sub">{{ primarySub }}</span>
-          <span class="p-progress" aria-hidden="true"><i :style="{ transform: `scaleX(${armProgress})` }"></i></span>
-        </button>
+      <!-- 主操作：绑定选中计划后预备；运行中暂停，预备中取消 -->
+      <button
+        class="primary-action"
+        :class="{ live: session.running, arming: session.arming }"
+        type="button"
+        @click="session.primaryAction()"
+      >
+        <span class="p-main">{{ primaryMain }}</span>
+        <span class="p-sub">{{ primarySub }}</span>
+        <span class="p-progress" aria-hidden="true"><i :style="{ transform: `scaleX(${armProgress})` }"></i></span>
+      </button>
 
-        <!-- 次级操作：冲煮中只保留停止，其余状态是归零 + 自动计时 -->
-        <div class="secondary">
-          <template v-if="brewActive">
-            <button class="stop-btn" type="button" @click="session.stop()">
-              <svg width="10" height="10" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true"><rect x="2" y="2" width="8" height="8" rx="1.2" /></svg>
-              停止并保存
+      <!-- 次级操作：冲煮中只保留停止，其余状态是归零 + 自动计时 -->
+      <div class="secondary">
+        <template v-if="brewActive">
+          <button class="stop-btn" type="button" @click="session.stop()">
+            <svg width="10" height="10" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true"><rect x="2" y="2" width="8" height="8" rx="1.2" /></svg>
+            停止并保存
+          </button>
+        </template>
+        <template v-else>
+          <button class="tare" type="button" :disabled="session.arming || session.armed" @click="device.tare()">
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.5v7.5" /><path d="M5.4 7.4 8 10l2.6-2.6" /><path d="M3 13.5h10" /></svg>
+            归零
+          </button>
+          <div class="auto">
+            <ToggleSwitch v-model="session.autoStart" label="注水自动开始" />
+            <button
+              class="help"
+              type="button"
+              aria-label="自动计时说明"
+              aria-controls="auto-hint"
+              :aria-expanded="autoHintOpen"
+              @click="autoHintOpen = !autoHintOpen"
+            >
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="6.3" /><path d="M6.4 6.2a1.7 1.7 0 1 1 2.3 1.6c-.5.2-.7.6-.7 1.1v.3" /><circle cx="8" cy="11.3" r="0.55" fill="currentColor" stroke="none" /></svg>
             </button>
-          </template>
-          <template v-else>
-            <button class="tare" type="button" :disabled="session.arming || session.armed" @click="device.tare()">
-              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.5v7.5" /><path d="M5.4 7.4 8 10l2.6-2.6" /><path d="M3 13.5h10" /></svg>
-              归零
-            </button>
-            <div class="auto">
-              <ToggleSwitch v-model="session.autoStart" label="注水自动开始" />
-              <button
-                class="help"
-                type="button"
-                aria-label="自动计时说明"
-                aria-controls="auto-hint"
-                :aria-expanded="autoHintOpen"
-                @click="autoHintOpen = !autoHintOpen"
-              >
-                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="6.3" /><path d="M6.4 6.2a1.7 1.7 0 1 1 2.3 1.6c-.5.2-.7.6-.7 1.1v.3" /><circle cx="8" cy="11.3" r="0.55" fill="currentColor" stroke="none" /></svg>
-              </button>
-            </div>
-          </template>
-        </div>
-        <p id="auto-hint" v-show="autoHintOpen && !brewActive" class="hint-inline">
-          注水时自动开始计时。关闭后，可用主按钮或双击空格开始。
-        </p>
-      </template>
+          </div>
+        </template>
+      </div>
+      <p id="auto-hint" v-show="autoHintOpen && !brewActive" class="hint-inline">
+        注水时自动开始计时。关闭后，可用主按钮或双击空格开始。
+      </p>
 
       <!-- 仿真面板 -->
       <div v-if="device.isSimulator" class="sim-panel">
@@ -524,7 +513,7 @@ const stripInfo = computed(() => {
     </section>
 
     <!-- 右栏：曲线 + 三视图计划执行面板（方案 B 备冲态为宽屏准备台，方案 A 支持右侧滑出抽屉） -->
-    <section v-if="mode === 'pour'" class="chart-pane" aria-label="冲煮工作区">
+    <section class="chart-pane" aria-label="冲煮工作区">
       <div class="pane chart-scroll">
         <!-- 方案 B 备冲态顶栏：在配方配置与目标曲线预览之间切换 -->
         <div v-if="showStageHeader" class="stage-bar">
@@ -850,11 +839,6 @@ const stripInfo = computed(() => {
   --tx-2: #c3bdb2;
 }
 
-.weigh.standard {
-  grid-template-columns: 1fr;
-  justify-items: center;
-}
-
 .pane {
   padding: 24px;
   overflow: auto;
@@ -868,15 +852,9 @@ const stripInfo = computed(() => {
 }
 
 /* 高度不足时保持子项原尺寸，由 .pane 的 overflow: auto 负责滚动；
-   否则默认 flex-shrink 会把模式切换按钮、指标条压扁并裁掉文字 */
+   否则默认 flex-shrink 会把主操作按钮、指标条压扁并裁掉文字 */
 .scale-pane > * {
   flex-shrink: 0;
-}
-
-.standard .scale-pane {
-  border-right: none;
-  max-width: 480px;
-  width: 100%;
 }
 
 /* 重量大数字 */
@@ -1516,12 +1494,6 @@ const stripInfo = computed(() => {
 .btn.ghost {
   border-color: transparent;
   color: var(--tx-mute);
-}
-
-.btn.big {
-  padding: 16px;
-  font-size: 15px;
-  letter-spacing: 0.1em;
 }
 
 .btn.tiny {
