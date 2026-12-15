@@ -234,8 +234,9 @@ export const useDeviceStore = defineStore('device', () => {
     }
   }
 
-  /** 去皮：立即软件归零（显示 0）+ 硬件去皮镜像（成功后秤显示也归零） */
-  async function tare(): Promise<void> {
+  let tareInFlight: Promise<void> | null = null
+
+  async function performTare(): Promise<void> {
     const raw = rawWeightG.value
     tareOffsetG.value = raw
     pendingTareSettleUntil = 0
@@ -243,6 +244,16 @@ export const useDeviceStore = defineStore('device', () => {
     if (!s || !s.isConnected) return
     const ok = await s.tare()
     if (ok) pendingTareSettleUntil = Date.now() + TARE_SETTLE_MS
+  }
+
+  /** 去皮：立即软件归零（显示 0）+ 硬件去皮镜像（成功后秤显示也归零） */
+  function tare(): Promise<void> {
+    if (tareInFlight) return tareInFlight
+    const pending = performTare().finally(() => {
+      if (tareInFlight === pending) tareInFlight = null
+    })
+    tareInFlight = pending
+    return pending
   }
 
   function startSignalWatch(): void {

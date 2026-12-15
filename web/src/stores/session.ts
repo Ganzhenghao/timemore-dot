@@ -13,9 +13,6 @@ import { usePlansStore } from './plans'
 import { useToastStore } from './toast'
 import { useAudioStore } from './audio'
 
-/** 空格键双击开始计时（手动模式）判定窗口 */
-export const SPACE_DOUBLE_TAP_MS = 600
-
 export const useSessionStore = defineStore('session', () => {
   const device = useDeviceStore()
   const plans = usePlansStore()
@@ -31,6 +28,7 @@ export const useSessionStore = defineStore('session', () => {
   const armingCountdown = ref(0)
   const brewMeta = reactive<BrewMeta>(loadBrewMeta())
   const recentBeans = ref<string[]>(loadRecentBeans())
+  let coffeeUpdateInFlight = false
 
   function loadRecentBeans(): string[] {
     try {
@@ -124,13 +122,23 @@ export const useSessionStore = defineStore('session', () => {
 
   /** 设定咖啡粉：记录当前显示重量为粉量，随即去皮（此后显示重量 = 注水量） */
   async function setCoffee(weightOverride?: number): Promise<void> {
+    if (coffeeUpdateInFlight) return
     const w = weightOverride ?? device.displayWeightG
-    if (!(w > 0)) {
+    if (!Number.isFinite(w) || !(w > 0)) {
       toast.push('当前重量为 0，请先把咖啡粉放上秤再设定（或手动输入粉量）', 'warn')
       return
     }
-    session.coffeeWeight = w
-    await device.tare()
+    if (weightOverride == null && (!device.unitReady || device.overload)) {
+      toast.push('当前重量不可用，请确认单位与秤状态后重试', 'warn')
+      return
+    }
+    coffeeUpdateInFlight = true
+    try {
+      session.coffeeWeight = w
+      await device.tare()
+    } finally {
+      coffeeUpdateInFlight = false
+    }
   }
 
   function clearCoffee(): void {

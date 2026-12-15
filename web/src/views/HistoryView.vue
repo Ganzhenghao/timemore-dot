@@ -429,7 +429,7 @@ const detailScaleHint = computed(() => {
 
     <!-- 详情：宽屏为右侧栏，窄屏为右侧滑出面板 -->
     <aside class="history-detail" :class="{ open: !!(detail && detailRow) }" aria-label="记录详情">
-      <section v-if="detail && detailRow" class="detail">
+      <section v-if="detail && detailRow" class="detail" data-shortcut-overlay>
         <div class="detail-head">
           <h2>{{ fmtDate(detailRow.startedAt) }}</h2>
           <div class="detail-head-actions">

@@ -10,6 +10,7 @@ import { useToastStore } from '../stores/toast'
 import { useAudioStore } from '../stores/audio'
 import { useSessionStore } from '../stores/session'
 import ToggleSwitch from '../components/ToggleSwitch.vue'
+import ShortcutSettings from '../components/ShortcutSettings.vue'
 
 const device = useDeviceStore()
 const toast = useToastStore()
@@ -39,6 +40,8 @@ onMounted(async () => {
         <ToggleSwitch v-model="session.autoStopOnPlanEnd" label="计划最后一步结束后自动停止并保存" />
       </div>
     </section>
+
+    <ShortcutSettings />
 
     <!-- 语音与提示音 -->
     <section class="card" aria-labelledby="audio-title">

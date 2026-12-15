@@ -1,14 +1,14 @@
 <script setup lang="ts">
 /**
  * 称量视图：手冲工作台（计时/流速/粉水比/曲线/计划执行）。
- * 双击空格开始计时（输入框等可编辑元素聚焦时忽略）。
  */
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onActivated, onBeforeUnmount, onDeactivated, ref, watch } from 'vue'
 import { useDeviceStore } from '../stores/device'
-import { useSessionStore, SPACE_DOUBLE_TAP_MS } from '../stores/session'
+import { useSessionStore } from '../stores/session'
 import { usePlansStore } from '../stores/plans'
 import { useToastStore } from '../stores/toast'
 import { useAudioStore } from '../stores/audio'
+import { useShortcutsStore } from '../stores/shortcuts'
 import BrewChart from '../components/BrewChart.vue'
 import ToggleSwitch from '../components/ToggleSwitch.vue'
 import PlanCueCard from '../components/PlanCueCard.vue'
@@ -33,39 +33,25 @@ import {
   parsePourConfigMode,
   type PourConfigMode,
 } from '../core/pourConfig'
+import {
+  currentShortcutPlatform,
+  formatShortcut,
+  type ShortcutCommand,
+} from '../core/shortcuts'
+import { registerShortcutAction } from '../core/shortcutRuntime'
 
 const device = useDeviceStore()
 const session = useSessionStore()
 const plans = usePlansStore()
 const toast = useToastStore()
 const audio = useAudioStore()
+const shortcuts = useShortcutsStore()
+const shortcutPlatform = currentShortcutPlatform()
 
 function toggleAudio(): void {
   audio.enabled = !audio.enabled
   if (audio.enabled) audio.unlock()
 }
-
-// ── 双击空格开始计时（手动触发） ──────────────────────────────────────
-let lastSpaceAt = 0
-function onKeydown(e: KeyboardEvent): void {
-  if (e.code !== 'Space') return
-  if (drawerOpen.value) return
-  const t = e.target as HTMLElement
-  if (t.closest('input, textarea, select, [contenteditable], [role="switch"]')) return
-  const now = Date.now()
-  if (now - lastSpaceAt <= SPACE_DOUBLE_TAP_MS) {
-    e.preventDefault()
-    lastSpaceAt = 0
-    if (session.session.state === 'idle' || session.session.state === 'stopped') {
-      session.startManual()
-      toast.push('计时已开始', 'info')
-    }
-  } else {
-    lastSpaceAt = now
-  }
-}
-onMounted(() => window.addEventListener('keydown', onKeydown))
-onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 
 // ── 连接 ─────────────────────────────────────────────────────────────
 const connecting = ref(false)
@@ -253,7 +239,16 @@ const primarySub = computed(() => {
   if (st === 'stopped') return session.autoStart ? '归零并重新预备' : '归零并立即计时'
   const plan = session.selectedPlan
   if (plan) return session.autoStart ? `${plan.name} · 3 秒后待注水` : `${plan.name} · 立即计时`
-  return session.autoStart ? '3 秒后待注水' : '立即开始 · 双击空格亦可'
+  if (session.autoStart) return '3 秒后待注水'
+  const shortcut = formatShortcut(shortcuts.bindings.primaryAction, shortcutPlatform)
+  return shortcut === '未设置' ? '立即开始' : `立即开始 · ${shortcut} 亦可`
+})
+
+const autoHintText = computed(() => {
+  const shortcut = formatShortcut(shortcuts.bindings.primaryAction, shortcutPlatform)
+  return shortcut === '未设置'
+    ? '注水时自动开始计时。关闭后，可用主按钮开始。'
+    : `注水时自动开始计时。关闭后，可用主按钮或 ${shortcut} 开始。`
 })
 
 const ratioText = computed(() => {
@@ -362,6 +357,73 @@ const stripInfo = computed(() => {
     deltaText: `${p.deltaG >= 0 ? '+' : ''}${p.deltaG.toFixed(1)}g`,
   }
 })
+
+let shortcutCleanups: (() => void)[] = []
+
+function canCycleWeighView(): boolean {
+  return !!chartPlan.value && !showStageConfig.value
+}
+
+function cycleWeighView(): void {
+  if (!canCycleWeighView()) return
+  const currentIndex = WEIGH_VIEW_MODES.findIndex((mode) => mode.key === weighView.value)
+  const next = WEIGH_VIEW_MODES[(currentIndex + 1) % WEIGH_VIEW_MODES.length]
+  if (next) setWeighView(next.key)
+}
+
+function primaryActionAvailable(): boolean {
+  if (!device.isConnected) return false
+  const state = session.session.state
+  if (state === 'running' || state === 'paused' || state === 'arming' || state === 'armed') {
+    return true
+  }
+  return device.unitReady
+}
+
+function tareAvailable(): boolean {
+  return (
+    device.isConnected &&
+    device.unitReady &&
+    !brewActive.value &&
+    !session.arming &&
+    !session.armed
+  )
+}
+
+function setCoffeeAvailable(): boolean {
+  const weight = device.displayWeightG
+  return (
+    canEditRecipe.value &&
+    device.isConnected &&
+    device.unitReady &&
+    !device.overload &&
+    Number.isFinite(weight) &&
+    weight > 0.05
+  )
+}
+
+function unregisterWeighShortcuts(): void {
+  for (const cleanup of shortcutCleanups) cleanup()
+  shortcutCleanups = []
+}
+
+function registerWeighShortcuts(): void {
+  unregisterWeighShortcuts()
+  const registrations: [ShortcutCommand, () => boolean, () => void | Promise<void>][] = [
+    ['primaryAction', primaryActionAvailable, () => session.primaryAction()],
+    ['stopAndSave', () => session.running || session.paused, () => session.stop()],
+    ['cycleWeighView', canCycleWeighView, cycleWeighView],
+    ['tare', tareAvailable, () => device.tare()],
+    ['setCoffee', setCoffeeAvailable, () => session.setCoffee()],
+  ]
+  shortcutCleanups = registrations.map(([command, canRun, run]) =>
+    registerShortcutAction(command, { canRun, run }),
+  )
+}
+
+onActivated(registerWeighShortcuts)
+onDeactivated(unregisterWeighShortcuts)
+onBeforeUnmount(unregisterWeighShortcuts)
 </script>
 
 <template>
@@ -491,7 +553,7 @@ const stripInfo = computed(() => {
         </template>
       </div>
       <p id="auto-hint" v-show="autoHintOpen && !brewActive" class="hint-inline">
-        注水时自动开始计时。关闭后，可用主按钮或双击空格开始。
+        {{ autoHintText }}
       </p>
 
       <!-- 仿真面板 -->

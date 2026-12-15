@@ -3,9 +3,10 @@
  * 应用骨架：顶栏（品牌 / 连接状态 / 导航）+ 视图容器。
  * 视图用 tab 切换 + keep-alive 保持称量页的实时状态。
  */
-import { computed, onMounted, ref, watch, type Component } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch, type Component } from 'vue'
 import { useDeviceStore } from './stores/device'
 import { usePlansStore } from './stores/plans'
+import { useShortcutsStore } from './stores/shortcuts'
 import WeighView from './views/WeighView.vue'
 import PlansView from './views/PlansView.vue'
 import HistoryView from './views/HistoryView.vue'
@@ -13,11 +14,25 @@ import StatsView from './views/StatsView.vue'
 import SettingsView from './views/SettingsView.vue'
 import AppToast from './components/AppToast.vue'
 import DeviceActions from './components/DeviceActions.vue'
+import ShortcutHelpDialog from './components/ShortcutHelpDialog.vue'
+import {
+  DoublePressMatcher,
+  SHORTCUT_DEFINITIONS,
+  currentShortcutPlatform,
+  formatShortcut,
+  hasKeyboardModifier,
+  matchesChordShortcut,
+  shortcutDefinition,
+  type ShortcutCommand,
+  type ShortcutPage,
+} from './core/shortcuts'
+import { canRunShortcutAction, runShortcutAction } from './core/shortcutRuntime'
 
-type Tab = 'weigh' | 'plans' | 'history' | 'stats' | 'settings'
+type Tab = ShortcutPage
 
 const device = useDeviceStore()
 const plans = usePlansStore()
+const shortcuts = useShortcutsStore()
 const validTabs: Tab[] = ['weigh', 'plans', 'history', 'stats', 'settings']
 const savedTab = localStorage.getItem('tab')
 const tab = ref<Tab>(validTabs.includes(savedTab as Tab) ? (savedTab as Tab) : 'weigh')
@@ -32,6 +47,12 @@ const tabViews: Record<Tab, Component> = {
 }
 /** KeepAlive 只接受单一子节点，故用动态组件承载各视图 */
 const currentView = computed(() => tabViews[tab.value])
+const shortcutPlatform = currentShortcutPlatform()
+const helpOpen = ref(false)
+const helpHint = computed(() => {
+  const binding = shortcuts.bindings.openHelp
+  return binding ? `快捷键帮助（${formatShortcut(binding, shortcutPlatform)}）` : '快捷键帮助'
+})
 
 const tabs: { key: Tab; label: string }[] = [
   { key: 'weigh', label: '称量' },
@@ -47,8 +68,175 @@ const statusText = computed(() => {
   return device.isSimulator ? '仿真秤' : '已连接'
 })
 
+const EDITABLE_SELECTOR = [
+  'input',
+  'textarea',
+  'select',
+  '[contenteditable=""]',
+  '[contenteditable="true"]',
+  '[role="textbox"]',
+  '[role="combobox"]',
+  '[role="slider"]',
+  '[role="spinbutton"]',
+  '[role="switch"]',
+].join(',')
+const INTERACTIVE_SELECTOR = [
+  'button',
+  'a',
+  'summary',
+  'label',
+  '[role="button"]',
+  '[role="tab"]',
+  '[role="switch"]',
+  '[role="menuitem"]',
+  '[role="option"]',
+].join(',')
+
+function isElementTarget(target: EventTarget | null): target is Element {
+  return target instanceof Element
+}
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  return isElementTarget(target) && !!target.closest(EDITABLE_SELECTOR)
+}
+
+function isInteractiveTarget(target: EventTarget | null): boolean {
+  return isElementTarget(target) && !!target.closest(INTERACTIVE_SELECTOR)
+}
+
+function hasBlockingOverlay(): boolean {
+  return !!document.querySelector('dialog[open], [aria-modal="true"], [data-shortcut-overlay]')
+}
+
+function commandActiveInCurrentPage(command: ShortcutCommand): boolean {
+  const definition = shortcutDefinition(command)
+  return definition.scope === 'global' || tab.value === 'weigh'
+}
+
+let statefulActionRunning = false
+const doubleMatcher = new DoublePressMatcher()
+
+function dispatchShortcut(command: ShortcutCommand): void {
+  if (command === 'openHelp') {
+    helpOpen.value = true
+    return
+  }
+  if (command === 'goWeigh') {
+    tab.value = 'weigh'
+    return
+  }
+  if (command === 'goPlans') {
+    tab.value = 'plans'
+    return
+  }
+  if (command === 'goHistory') {
+    tab.value = 'history'
+    return
+  }
+  if (command === 'goStats') {
+    tab.value = 'stats'
+    return
+  }
+  if (command === 'goSettings') {
+    tab.value = 'settings'
+    return
+  }
+
+  const stateful = command === 'stopAndSave' || command === 'tare' || command === 'setCoffee'
+  if (stateful) {
+    if (statefulActionRunning) return
+    statefulActionRunning = true
+    void runShortcutAction(command).finally(() => {
+      statefulActionRunning = false
+    })
+    return
+  }
+  void runShortcutAction(command)
+}
+
+function findMatchingChord(event: KeyboardEvent): ShortcutCommand | null {
+  for (const definition of SHORTCUT_DEFINITIONS) {
+    if (matchesChordShortcut(shortcuts.bindings[definition.command], event, shortcutPlatform)) {
+      return definition.command
+    }
+  }
+  return null
+}
+
+function findDoubleCommand(code: string): ShortcutCommand | null {
+  for (const definition of SHORTCUT_DEFINITIONS) {
+    const binding = shortcuts.bindings[definition.command]
+    if (binding?.kind === 'double' && binding.code === code) return definition.command
+  }
+  return null
+}
+
+function onShortcutKeydown(event: KeyboardEvent): void {
+  if (
+    event.defaultPrevented ||
+    event.repeat ||
+    event.isComposing ||
+    event.keyCode === 229 ||
+    hasBlockingOverlay() ||
+    isEditableTarget(event.target)
+  ) {
+    return
+  }
+
+  const chordCommand = findMatchingChord(event)
+  if (chordCommand) {
+    if (!commandActiveInCurrentPage(chordCommand)) return
+    event.preventDefault()
+    doubleMatcher.clear()
+    dispatchShortcut(chordCommand)
+    return
+  }
+
+  if (hasKeyboardModifier(event)) {
+    doubleMatcher.clear()
+    return
+  }
+  const doubleCommand = findDoubleCommand(event.code)
+  if (
+    !doubleCommand ||
+    tab.value !== 'weigh' ||
+    isInteractiveTarget(event.target) ||
+    !canRunShortcutAction(doubleCommand)
+  ) {
+    doubleMatcher.clear()
+    return
+  }
+
+  const result = doubleMatcher.press(doubleCommand, event.code, Date.now())
+  event.preventDefault()
+  if (result === 'fire') dispatchShortcut(doubleCommand)
+}
+
+function onShortcutKeyup(event: KeyboardEvent): void {
+  doubleMatcher.release(event.code)
+}
+
+function resetDoublePress(): void {
+  doubleMatcher.clear()
+}
+
+function openShortcutSettings(): void {
+  tab.value = 'settings'
+}
+
 onMounted(() => {
   plans.load()
+  window.addEventListener('keydown', onShortcutKeydown)
+  window.addEventListener('keyup', onShortcutKeyup)
+  window.addEventListener('pointerdown', resetDoublePress)
+  window.addEventListener('blur', resetDoublePress)
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onShortcutKeydown)
+  window.removeEventListener('keyup', onShortcutKeyup)
+  window.removeEventListener('pointerdown', resetDoublePress)
+  window.removeEventListener('blur', resetDoublePress)
 })
 </script>
 
@@ -94,6 +282,19 @@ onMounted(() => {
           {{ t.label }}
         </button>
       </nav>
+
+      <button
+        type="button"
+        class="shortcut-trigger"
+        :title="helpHint"
+        aria-label="打开快捷键帮助"
+        @click="helpOpen = true"
+      >
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="2.5" y="5" width="19" height="14" rx="2.5" />
+          <path d="M6.5 9h.01M10 9h.01M13.5 9h.01M17 9h.01M6.5 12.5h.01M10 12.5h.01M13.5 12.5h4M7.5 16h9" />
+        </svg>
+      </button>
     </header>
 
     <main class="content">
@@ -103,6 +304,11 @@ onMounted(() => {
     </main>
 
     <AppToast />
+    <ShortcutHelpDialog
+      v-model:open="helpOpen"
+      :active-tab="tab"
+      @open-settings="openShortcutSettings"
+    />
   </div>
 </template>
 
@@ -209,6 +415,23 @@ onMounted(() => {
   color: var(--ac);
   border-color: var(--bd);
   background: var(--bg-raise);
+}
+
+.shortcut-trigger {
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  color: var(--tx-mute);
+  border: 1px solid transparent;
+  border-radius: 4px;
+}
+
+.shortcut-trigger:hover {
+  color: var(--ac);
+  background: var(--bg-raise);
+  border-color: var(--bd);
 }
 
 .content {
