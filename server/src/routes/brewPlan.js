@@ -8,7 +8,11 @@ export function brewPlanRoutes(dbm) {
 
   r.get('/brewPlan/list', async (req, res) => {
     const rows = await dbm.db.query('SELECT * FROM brew_plan ORDER BY updatedAt DESC')
-    res.json({ ok: true, data: rows.map(parsePlan) })
+    try {
+      res.json({ ok: true, data: rows.map(parsePlan) })
+    } catch (e) {
+      res.status(500).json({ ok: false, error: `计划数据损坏: ${e.message}` })
+    }
   })
 
   r.post('/brewPlan/save', async (req, res) => {
@@ -48,9 +52,11 @@ export function brewPlanRoutes(dbm) {
 }
 
 function parsePlan(row) {
+  const steps = JSON.parse(row.steps ?? '[]')
+  if (!Array.isArray(steps)) throw new Error(`计划「${row.name}」的 steps 不是数组`)
   return {
     ...row,
-    steps: JSON.parse(row.steps ?? '[]'),
+    steps,
     stepsJson: undefined,
   }
 }
@@ -60,10 +66,10 @@ export function validatePlan(body) {
   if (!name || name.length > 64) throw new Error('计划名称必填（1-64 字符）')
   const steps = validateSteps(body?.steps)
   return {
-    id: body.id ? Number(body.id) : null,
+    id: body.id == null || body.id === '' ? null : requirePositiveInteger(body.id, 'id'),
     name,
-    coffeeWeight: numOrNull(body.coffeeWeight),
-    ratio: numOrNull(body.ratio),
+    coffeeWeight: positiveOrNull(body.coffeeWeight, 'coffeeWeight'),
+    ratio: positiveOrNull(body.ratio, 'ratio'),
     stepsJson: JSON.stringify(steps),
   }
 }
@@ -112,5 +118,19 @@ export function parseId(v) {
 function numOrNull(v) {
   if (v === undefined || v === null || v === '') return null
   const n = Number(v)
-  return Number.isFinite(n) ? n : null
+  if (!Number.isFinite(n)) throw new Error('数值字段无效')
+  return n
+}
+
+function positiveOrNull(value, name) {
+  const number = numOrNull(value)
+  if (number === null) return null
+  if (number <= 0) throw new Error(`${name} 必须为正数`)
+  return number
+}
+
+function requirePositiveInteger(value, name) {
+  const number = Number(value)
+  if (!Number.isInteger(number) || number <= 0) throw new Error(`${name} 必须为正整数`)
+  return number
 }

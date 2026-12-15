@@ -194,7 +194,7 @@ export class ScaleClient {
     try {
       await this.setupGatt()
     } catch (e) {
-      this.cb.onStateChange('disconnected')
+      await this.disconnect()
       throw e
     }
   }
@@ -206,7 +206,7 @@ export class ScaleClient {
     try {
       await this.setupGatt()
     } catch (e) {
-      this.cb.onStateChange('disconnected')
+      await this.disconnect()
       throw e
     }
   }
@@ -261,6 +261,10 @@ export class ScaleClient {
     return this.sendHwCommand(buildWrite(CMD_POWER_OFF), CMD_POWER_OFF)
   }
 
+  async setUnit(unit: 0 | 1): Promise<boolean> {
+    return this.sendHwCommand(buildWrite(CMD_UNIT, [unit]), CMD_UNIT)
+  }
+
   // ── 内部 ─────────────────────────────────────────────────────────────
 
   private async setupGatt(): Promise<void> {
@@ -304,10 +308,16 @@ export class ScaleClient {
       ])
     }
 
-    this.cb.onStateChange('connected')
     void this.readDeviceInfo()
     await this.sendInitSequence()
     this.startKeepalive()
+    const unitSet = await this.setUnit(0)
+    if (!unitSet) {
+      throw new ScaleConnectError('设置重量单位', new Error('未收到切换为克的确认'), [
+        '请确认秤已唤醒且未被其他设备连接，然后重新连接',
+      ])
+    }
+    this.cb.onStateChange('connected')
   }
 
   /**

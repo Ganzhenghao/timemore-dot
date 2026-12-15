@@ -47,6 +47,11 @@ vi.mock('../ble/simulator', () => ({
       simulatorMock.readBattery()
     }
 
+    async setUnit(unit: 0 | 1): Promise<boolean> {
+      simulatorMock.emitEvent({ type: 'unit', unit })
+      return true
+    }
+
     async timerStart(): Promise<boolean> {
       return true
     }

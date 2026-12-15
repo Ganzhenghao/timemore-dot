@@ -12,38 +12,53 @@ export function brewRecordRoutes(dbm) {
 
   // 无副作用查询；筛选条件超过 3 个仍为简单等值匹配，保持 GET + query 传参
   r.get('/brewRecord/pageQuery', async (req, res) => {
-    const page = Math.max(1, Number(req.query.page) || 1)
-    const size = Math.min(50, Math.max(1, Number(req.query.size) || 10))
-    const where = []
-    const params = []
-    if (req.query.mode) {
-      where.push('mode = ?')
-      params.push(String(req.query.mode))
+    try {
+      const { whereSql, params } = buildRecordFilter(req.query)
+      const page = parsePage(req.query.page)
+      const size = parseSize(req.query.size)
+      const totalRows = await dbm.db.query(`SELECT COUNT(*) AS c FROM brew_record ${whereSql}`, params)
+      const rows = await dbm.db.query(
+        `SELECT id, mode, planId, planName, startedAt, endedAt, durationMs, coffeeWeight, waterTotal, peakFlow, avgFlow, deviceName, rating, notes, beanName, grindSetting, waterTemp, dripper
+         FROM brew_record ${whereSql} ORDER BY startedAt DESC LIMIT ? OFFSET ?`,
+        [...params, size, (page - 1) * size],
+      )
+      res.json({ ok: true, data: { total: totalRows[0]?.c ?? 0, page, size, list: rows } })
+    } catch (e) {
+      res.status(400).json({ ok: false, error: e.message })
     }
-    if (req.query.planId) {
-      where.push('planId = ?')
-      params.push(Number(req.query.planId))
+  })
+
+  r.get('/brewRecord/export', async (req, res) => {
+    try {
+      const { whereSql, params } = buildRecordFilter(req.query)
+      const records = await dbm.db.query(`SELECT * FROM brew_record ${whereSql} ORDER BY startedAt DESC`, params)
+      const plans = await dbm.db.query('SELECT * FROM brew_plan ORDER BY id')
+      const data = {
+        exportedAt: Date.now(),
+        plans: plans.map(parsePlanRow),
+        records: records.map(parseRecordRow),
+      }
+      if (req.query.format === 'csv') {
+        res.type('text/csv; charset=utf-8')
+        res.setHeader('Content-Disposition', 'attachment; filename="timemore-records.csv"')
+        return res.send('\uFEFF' + recordsToCsv(records))
+      }
+      res.type('application/json; charset=utf-8')
+      res.setHeader('Content-Disposition', 'attachment; filename="timemore-backup.json"')
+      res.send(JSON.stringify(data, null, 2))
+    } catch (e) {
+      res.status(400).json({ ok: false, error: e.message })
     }
-    if (req.query.startDate) {
-      where.push('startedAt >= ?')
-      params.push(Number(req.query.startDate))
+  })
+
+  r.get('/brewRecord/stats', async (req, res) => {
+    try {
+      const { whereSql, params } = buildRecordFilter(req.query)
+      const rows = await dbm.db.query(`SELECT * FROM brew_record ${whereSql} ORDER BY startedAt`, params)
+      res.json({ ok: true, data: buildStatistics(rows) })
+    } catch (e) {
+      res.status(400).json({ ok: false, error: e.message })
     }
-    if (req.query.endDate) {
-      where.push('startedAt <= ?')
-      params.push(Number(req.query.endDate))
-    }
-    if (req.query.beanName && String(req.query.beanName).trim()) {
-      where.push('beanName LIKE ?')
-      params.push(`%${String(req.query.beanName).trim()}%`)
-    }
-    const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : ''
-    const totalRows = await dbm.db.query(`SELECT COUNT(*) AS c FROM brew_record ${whereSql}`, params)
-    const rows = await dbm.db.query(
-      `SELECT id, mode, planId, planName, startedAt, endedAt, durationMs, coffeeWeight, waterTotal, peakFlow, avgFlow, deviceName, rating, notes, beanName, grindSetting, waterTemp, dripper
-       FROM brew_record ${whereSql} ORDER BY startedAt DESC LIMIT ? OFFSET ?`,
-      [...params, size, (page - 1) * size],
-    )
-    res.json({ ok: true, data: { total: totalRows[0]?.c ?? 0, page, size, list: rows } })
   })
 
   r.get('/brewRecord/getById/:id', async (req, res) => {
@@ -61,7 +76,9 @@ export function brewRecordRoutes(dbm) {
         planSnapshot = null
       }
     }
-    res.json({ ok: true, data: { ...row, samples: JSON.parse(row.samples ?? 'null'), planSnapshot } })
+    const samples = normalizeSamples(safeJson(row.samples))
+    const samplesInvalid = Boolean(row.samples) && samples === null
+    res.json({ ok: true, data: { ...row, samples, samplesInvalid, planSnapshot } })
   })
 
   r.post('/brewRecord/save', async (req, res) => {
@@ -80,7 +97,7 @@ export function brewRecordRoutes(dbm) {
          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
         [
           b.mode,
-          b.planId ? Number(b.planId) : null,
+          b.planId == null || b.planId === '' ? null : requirePositiveInteger(b.planId, 'planId'),
           reqNum(b.startedAt, 'startedAt'),
           intOrNull(b.endedAt),
           intOrNull(b.durationMs),
@@ -89,7 +106,7 @@ export function brewRecordRoutes(dbm) {
           numOrNull(b.peakFlow),
           numOrNull(b.avgFlow),
           b.deviceName ? String(b.deviceName).slice(0, 64) : null,
-          b.rating != null ? Math.min(5, Math.max(1, Math.round(Number(b.rating)))) : null,
+          parseRating(b.rating),
           b.notes ? String(b.notes).slice(0, 2000) : null,
           samples ? JSON.stringify(samples) : null,
           planName,
@@ -117,8 +134,12 @@ export function brewRecordRoutes(dbm) {
       if (b.rating === null) {
         sets.push('rating = NULL')
       } else {
-        const n = Number(b.rating)
-        if (!Number.isFinite(n)) return res.status(400).json({ ok: false, error: 'rating 无效' })
+        let n
+        try {
+          n = parseRating(b.rating)
+        } catch (e) {
+          return res.status(400).json({ ok: false, error: e.message })
+        }
         sets.push('rating = ?')
         params.push(Math.min(5, Math.max(1, Math.round(n))))
       }
@@ -173,8 +194,10 @@ function validateSamples(samples) {
   if (!Array.isArray(t) || !Array.isArray(w) || !Array.isArray(f)) throw new Error('samples 需含 t/w/f 数组')
   if (t.length !== w.length || t.length !== f.length) throw new Error('samples 数组长度不一致')
   if (t.length > MAX_SAMPLES) throw new Error(`samples 超过上限 ${MAX_SAMPLES}`)
+  let previousTime = -1
   for (const v of t) {
-    if (!Number.isFinite(v)) throw new Error('samples.t 含非数值')
+    if (!Number.isFinite(v) || v < 0 || v < previousTime) throw new Error('samples.t 必须为非递减的非负数字')
+    previousTime = v
   }
   for (const v of w) {
     if (!Number.isFinite(v)) throw new Error('samples.w 含非数值')
@@ -193,21 +216,152 @@ function validateSnapshot(s) {
   if (!name || name.length > 64) throw new Error('planSnapshot.name 必填（1-64 字符）')
   return {
     name,
-    coffeeWeight: numOrNull(s.coffeeWeight),
-    ratio: numOrNull(s.ratio),
+    coffeeWeight: positiveOrNull(s.coffeeWeight, 'coffeeWeight'),
+    ratio: positiveOrNull(s.ratio, 'ratio'),
     steps: validateSteps(s.steps),
   }
 }
 
 const reqNum = (v, name) => {
   const n = Number(v)
-  if (!Number.isFinite(n)) throw new Error(`${name} 无效`)
+  if (!Number.isFinite(n) || n < 0) throw new Error(`${name} 无效`)
   return n
+}
+const parseRating = (value) => {
+  if (value === undefined || value === null || value === '') return null
+  const number = Number(value)
+  if (!Number.isFinite(number) || number < 1 || number > 5) throw new Error('rating 无效（需 1-5）')
+  return Math.round(number)
+}
+const requirePositiveInteger = (value, name) => {
+  const number = Number(value)
+  if (!Number.isInteger(number) || number <= 0) throw new Error(`${name} 必须为正整数`)
+  return number
+}
+const parsePage = (value) => {
+  if (value === undefined || value === '') return 1
+  const number = Number(value)
+  if (!Number.isSafeInteger(number)) throw new Error('page 无效')
+  return Math.max(1, number)
+}
+const parseSize = (value) => {
+  if (value === undefined || value === '') return 10
+  const number = Number(value)
+  if (!Number.isSafeInteger(number)) throw new Error('size 无效')
+  return Math.min(50, Math.max(1, number))
+}
+const positiveOrNull = (value, name) => {
+  const number = numOrNull(value)
+  if (number === null) return null
+  if (number <= 0) throw new Error(`${name} 必须为正数`)
+  return number
+}
+function buildRecordFilter(query) {
+  const where = []
+  const params = []
+  if (query.mode) {
+    if (query.mode !== 'pour' && query.mode !== 'standard') throw new Error('mode 无效')
+    where.push('mode = ?')
+    params.push(String(query.mode))
+  }
+  if (query.planId) {
+    where.push('planId = ?')
+    params.push(requirePositiveInteger(query.planId, 'planId'))
+  }
+  for (const key of ['startDate', 'endDate']) {
+    if (query[key] !== undefined && query[key] !== '') {
+      const value = Number(query[key])
+      if (!Number.isSafeInteger(value) || value < 0) throw new Error(`${key} 无效`)
+      where.push(`${key === 'startDate' ? 'startedAt >=' : 'startedAt <='} ?`)
+      params.push(value)
+    }
+  }
+  if (query.beanName && String(query.beanName).trim()) {
+    where.push('beanName LIKE ?')
+    params.push(`%${String(query.beanName).trim()}%`)
+  }
+  if (query.startDate && query.endDate && Number(query.startDate) > Number(query.endDate)) {
+    throw new Error('startDate 不能晚于 endDate')
+  }
+  return { whereSql: where.length ? `WHERE ${where.join(' AND ')}` : '', params }
+}
+const safeJson = (value) => {
+  if (!value) return null
+  try {
+    return JSON.parse(value)
+  } catch {
+    return null
+  }
+}
+const parseRecordRow = (row) => ({ ...row, samples: safeJson(row.samples), planSnapshot: safeJson(row.planSnapshot) })
+const parsePlanRow = (row) => ({ ...row, steps: safeJson(row.steps) ?? [] })
+function normalizeSamples(samples) {
+  if (samples === null) return null
+  if (!samples || !Array.isArray(samples.t) || !Array.isArray(samples.w) || !Array.isArray(samples.f)) return null
+  if (samples.t.length !== samples.w.length || samples.t.length !== samples.f.length) return null
+  if (samples.t.some((value, index) => !Number.isFinite(value) || value < 0 || (index > 0 && value < samples.t[index - 1]))) return null
+  if (samples.w.some((value) => !Number.isFinite(value)) || samples.f.some((value) => !Number.isFinite(value))) return null
+  return samples
+}
+function recordsToCsv(records) {
+  const headers = ['startedAt', 'beanName', 'planName', 'coffeeWeight', 'waterTotal', 'durationMs', 'peakFlow', 'avgFlow', 'rating', 'notes', 'grindSetting', 'waterTemp', 'dripper']
+  const quote = (value) => {
+    const text = String(value ?? '')
+    const safeText = /^[=+@-]/.test(text) ? `'${text}` : text
+    return `"${safeText.replaceAll('"', '""')}"`
+  }
+  return [headers.join(','), ...records.map((record) => headers.map((key) => quote(record[key])).join(','))].join('\r\n')
+}
+function buildStatistics(rows) {
+  const average = (key) => {
+    const values = rows.filter((row) => row[key] != null && row[key] !== '').map((row) => Number(row[key])).filter(Number.isFinite)
+    return values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : null
+  }
+  const daily = new Map()
+  const grouped = new Map()
+  const plans = new Map()
+  for (const row of rows) {
+    const date = new Date(Number(row.startedAt))
+    const day = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
+    const dailyItem = daily.get(day) ?? { date: day, count: 0, ratingTotal: 0, ratingCount: 0 }
+    dailyItem.count++
+    if (row.rating != null && Number.isFinite(Number(row.rating))) { dailyItem.ratingTotal += Number(row.rating); dailyItem.ratingCount++ }
+    daily.set(day, dailyItem)
+    const beanName = row.beanName || '未记录豆名'
+    addGroup(grouped, beanName, row)
+    addGroup(plans, row.planName || '自由冲煮', row)
+  }
+  return {
+    total: rows.length,
+    averageDurationMs: average('durationMs'),
+    averageRatio: averageRatio(rows),
+    averageWaterTotal: average('waterTotal'),
+    averagePeakFlow: average('peakFlow'),
+    averageRating: average('rating'),
+    daily: [...daily.values()].map((item) => ({ date: item.date, count: item.count, averageRating: item.ratingCount ? item.ratingTotal / item.ratingCount : null })),
+    byBean: [...grouped].map(([name, group]) => groupResult(name, group)).sort((a, b) => b.count - a.count),
+    byPlan: [...plans].map(([name, group]) => groupResult(name, group)).sort((a, b) => b.count - a.count),
+  }
+}
+function averageRatio(rows) {
+  const values = rows.filter((row) => Number(row.coffeeWeight) > 0 && row.waterTotal != null && Number.isFinite(Number(row.waterTotal))).map((row) => Number(row.waterTotal) / Number(row.coffeeWeight))
+  return values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : null
+}
+function addGroup(map, name, row) {
+  const group = map.get(name) ?? { count: 0, durationTotal: 0, durationCount: 0, ratingTotal: 0, ratingCount: 0 }
+  group.count++
+  if (row.durationMs != null && Number.isFinite(Number(row.durationMs))) { group.durationTotal += Number(row.durationMs); group.durationCount++ }
+  if (row.rating != null && Number.isFinite(Number(row.rating))) { group.ratingTotal += Number(row.rating); group.ratingCount++ }
+  map.set(name, group)
+}
+function groupResult(name, group) {
+  return { name, count: group.count, averageDurationMs: group.durationCount ? group.durationTotal / group.durationCount : null, averageRating: group.ratingCount ? group.ratingTotal / group.ratingCount : null }
 }
 const numOrNull = (v) => {
   if (v === undefined || v === null || v === '') return null
   const n = Number(v)
-  return Number.isFinite(n) ? n : null
+  if (!Number.isFinite(n) || n < 0) throw new Error('数值字段无效（需为非负有限数）')
+  return n
 }
 const intOrNull = (v) => {
   const n = numOrNull(v)

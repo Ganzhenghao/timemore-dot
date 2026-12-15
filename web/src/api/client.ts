@@ -55,6 +55,7 @@ export interface BrewRecordRow {
 
 export interface BrewRecordDetail extends BrewRecordRow {
   samples: { t: number[]; w: number[]; f: number[] } | null
+  samplesInvalid?: boolean
   planSnapshot: PlanSnapshot | null
 }
 
@@ -66,6 +67,18 @@ export interface BrewPlanRow {
   steps: { type: 'pour' | 'pause'; label?: string; startS: number; endS: number; targetG?: number }[]
   createdAt: number
   updatedAt: number
+}
+
+export interface BrewStats {
+  total: number
+  averageDurationMs: number | null
+  averageRatio: number | null
+  averageWaterTotal: number | null
+  averagePeakFlow: number | null
+  averageRating: number | null
+  daily: { date: string; count: number; averageRating: number | null }[]
+  byBean: { name: string; count: number; averageDurationMs: number | null; averageRating: number | null }[]
+  byPlan: { name: string; count: number; averageDurationMs: number | null; averageRating: number | null }[]
 }
 
 export const api = {
@@ -92,6 +105,13 @@ export const api = {
     return request<{ total: number; page: number; size: number; list: BrewRecordRow[] }>(
       `/api/brewRecord/pageQuery?${q}`,
     )
+  },
+  recordStats: (params: { planId?: number; startDate?: number; endDate?: number; beanName?: string }) => {
+    const q = new URLSearchParams()
+    for (const [key, value] of Object.entries(params)) {
+      if (value !== undefined && value !== null && value !== '') q.set(key, String(value))
+    }
+    return request<BrewStats>(`/api/brewRecord/stats?${q}`)
   },
   recordGetById: (id: number) => request<BrewRecordDetail>(`/api/brewRecord/getById/${id}`),
   recordSave: (rec: unknown) => post<{ id: number }>('/api/brewRecord/save', rec),

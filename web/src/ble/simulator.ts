@@ -7,6 +7,7 @@ import {
   CMD_TARE,
   CMD_TIMER,
   CMD_POWER_OFF,
+  CMD_UNIT,
   parseFrame,
   type ScaleEvent,
 } from './frames'
@@ -58,6 +59,7 @@ export class ScaleSimulator {
   }
 
   async connect(): Promise<void> {
+    if (this.timer) clearInterval(this.timer)
     this.connected = true
     this.onStateChange('connected')
     this.emit({ type: 'battery', bars: 4, percent: 92 })
@@ -156,6 +158,12 @@ export class ScaleSimulator {
     this.simTimerBaseS = 0
     this.emit({ type: 'timerState', state: 3 })
     this.emit({ type: 'writeAck', cmd: CMD_TIMER, ok: true })
+    return true
+  }
+
+  async setUnit(unit: 0 | 1): Promise<boolean> {
+    this.emit({ type: 'unit', unit })
+    this.emit({ type: 'writeAck', cmd: CMD_UNIT, ok: true })
     return true
   }
 

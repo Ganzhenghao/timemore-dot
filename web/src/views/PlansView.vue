@@ -180,7 +180,11 @@ async function confirmDelete(): Promise<void> {
       </div>
     </header>
 
-    <div v-if="!plans.loaded || plans.loading" class="empty">加载中…</div>
+    <div v-if="plans.loadError" class="empty" role="alert">
+      <p>加载计划失败：{{ plans.loadError }}</p>
+      <button class="btn tiny" type="button" @click="plans.load">重试</button>
+    </div>
+    <div v-else-if="!plans.loaded || plans.loading" class="empty">加载中…</div>
     <div v-else-if="plans.list.length === 0" class="empty">
       <p>还没有冲煮计划</p>
       <button class="btn primary" @click="openTemplate()">用「经典三段式」模板创建</button>

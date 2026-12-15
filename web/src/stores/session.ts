@@ -26,6 +26,7 @@ export const useSessionStore = defineStore('session', () => {
   const nowMs = ref(Date.now())
   const autoStart = ref(localStorage.getItem('autoStart') !== '0')
   const scaleTarget = ref(localStorage.getItem('scaleTarget') !== '0')
+  const autoStopOnPlanEnd = ref(localStorage.getItem('autoStopOnPlanEnd') === '1')
   const selectedPlanId = ref<number | null>(null)
   const armingCountdown = ref(0)
   const brewMeta = reactive<BrewMeta>(loadBrewMeta())
@@ -86,11 +87,15 @@ export const useSessionStore = defineStore('session', () => {
     }
     if (session.state === 'running' && activeSteps.value.length > 0) {
       audio.onTick(elapsedMs.value / 1000, activeSteps.value)
+      if (autoStopOnPlanEnd.value && elapsedMs.value >= Math.max(...activeSteps.value.map((step) => step.endS)) * 1000) {
+        void stop()
+      }
     }
   }, 100)
   onScopeDispose(() => clearInterval(tickTimer))
   watch(autoStart, (v) => localStorage.setItem('autoStart', v ? '1' : '0'))
   watch(scaleTarget, (v) => localStorage.setItem('scaleTarget', v ? '1' : '0'))
+  watch(autoStopOnPlanEnd, (v) => localStorage.setItem('autoStopOnPlanEnd', v ? '1' : '0'))
 
   const elapsedMs = computed(() => Math.max(0, session.elapsedMs(nowMs.value)))
   /** 预备倒计时剩余毫秒；主按钮进度条用 */
@@ -181,16 +186,20 @@ export const useSessionStore = defineStore('session', () => {
     // 状态切换瞬间 tick 还没跑，先同步 nowMs，避免用暂停/停止前的旧时间算出负计时
     nowMs.value = Date.now()
     audio.unlock()
-    if (session.state === 'stopped') {
-      session.reset()
-      audio.reset()
-    }
     if (session.state === 'arming' || session.state === 'armed') {
       session.cancelArm()
       return
     }
     if (session.state === 'running') return
     if (session.state === 'paused') return session.resume(Date.now())
+    if (!device.unitReady) {
+      toast.push(device.unitError || '设备单位尚未确认，请重新连接电子秤', 'err')
+      return
+    }
+    if (session.state === 'stopped') {
+      session.reset()
+      audio.reset()
+    }
     if (autoStart.value) {
       session.arm(Date.now(), device.displayWeightG)
       armingCountdown.value = Math.ceil(session.config.armDelayMs / 1000)
@@ -203,6 +212,10 @@ export const useSessionStore = defineStore('session', () => {
     nowMs.value = Date.now()
     if (session.state === 'idle' || session.state === 'armed') {
       if (autoStart.value && session.state === 'armed') return // armed 等注水即可
+      if (!device.unitReady) {
+        toast.push(device.unitError || '设备单位尚未确认，请重新连接电子秤', 'err')
+        return
+      }
       session.startTimer(Date.now())
     }
   }
@@ -221,6 +234,10 @@ export const useSessionStore = defineStore('session', () => {
     const st = session.state
     if (st === 'arming' || st === 'armed') return armOrStart()
     if (st === 'running' || st === 'paused') return pauseResume()
+    if (!device.unitReady) {
+      toast.push(device.unitError || '设备单位尚未确认，请重新连接电子秤', 'err')
+      return
+    }
     if (selectedPlanId.value != null) return startWithPlan(selectedPlanId.value)
     if (st === 'stopped') {
       const coffee = session.coffeeWeight
@@ -288,6 +305,7 @@ export const useSessionStore = defineStore('session', () => {
     session,
     autoStart,
     scaleTarget,
+    autoStopOnPlanEnd,
     selectedPlanId,
     brewMeta,
     recentBeans,

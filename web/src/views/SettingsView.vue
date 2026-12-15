@@ -8,11 +8,13 @@ import { api, type DbConfigView } from '../api/client'
 import { useDeviceStore } from '../stores/device'
 import { useToastStore } from '../stores/toast'
 import { useAudioStore } from '../stores/audio'
+import { useSessionStore } from '../stores/session'
 import ToggleSwitch from '../components/ToggleSwitch.vue'
 
 const device = useDeviceStore()
 const toast = useToastStore()
 const audio = useAudioStore()
+const session = useSessionStore()
 
 // ── 数据库（只读） ───────────────────────────────────────────────────
 const dbConfig = ref<DbConfigView | null>(null)
@@ -29,6 +31,14 @@ onMounted(async () => {
 <template>
   <div class="settings">
     <h1>设置</h1>
+
+    <section class="card" aria-labelledby="brew-title">
+      <h2 id="brew-title">冲煮行为</h2>
+      <div class="db-row">
+        <span class="k">计划结束</span>
+        <ToggleSwitch v-model="session.autoStopOnPlanEnd" label="计划最后一步结束后自动停止并保存" />
+      </div>
+    </section>
 
     <!-- 语音与提示音 -->
     <section class="card" aria-labelledby="audio-title">
@@ -127,8 +137,11 @@ onMounted(async () => {
         <div><dt>固件</dt><dd>{{ device.deviceInfo.firmware || '—' }}</dd></div>
         <div><dt>制造商</dt><dd>{{ device.deviceInfo.manufacturer || '—' }}</dd></div>
         <div><dt>电量</dt><dd class="num">{{ device.batteryText }}</dd></div>
+        <div><dt>重量单位</dt><dd>{{ device.unit === 0 ? '克（g）' : '盎司（oz）' }}</dd></div>
       </dl>
       <p v-else class="card-desc">未连接设备。到「称量」页连接 DOT 秤或启用仿真秤。</p>
+
+      <p v-if="device.unitError" class="warn-tip" role="alert">单位校验失败：{{ device.unitError }}</p>
 
       <p v-if="device.deviceInfo.modelMismatch" class="warn-tip">
         型号与 TES017 不符（{{ device.deviceInfo.modelNumber }}），本应用仅针对 DOT 实现，其他型号可能工作异常。

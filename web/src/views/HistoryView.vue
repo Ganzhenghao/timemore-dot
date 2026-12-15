@@ -31,6 +31,7 @@ const total = ref(0)
 const page = ref(1)
 const size = ref(readStoredSize())
 const loading = ref(false)
+const loadError = ref('')
 /** 递增令牌：连续翻页/跳页时丢弃过期的查询响应，避免旧结果覆盖新结果 */
 let loadToken = 0
 const tableWrapRef = ref<HTMLElement | null>(null)
@@ -46,6 +47,7 @@ const detail = ref<{
   id: number
   samples: SessionSample[]
   planName: string | null
+  samplesInvalid: boolean
 } | null>(null)
 const detailRow = ref<BrewRecordDetail | null>(null)
 const compareDetail = ref<{
@@ -78,6 +80,7 @@ function parseSamples(raw: BrewRecordDetail['samples']): SessionSample[] {
 async function load(): Promise<void> {
   const token = ++loadToken
   loading.value = true
+  loadError.value = ''
   try {
     const startDate = filterStartDate.value ? new Date(`${filterStartDate.value}T00:00:00`).getTime() : undefined
     const endDate = filterEndDate.value ? new Date(`${filterEndDate.value}T23:59:59.999`).getTime() : undefined
@@ -99,7 +102,7 @@ async function load(): Promise<void> {
       await load()
     }
   } catch (e) {
-    if (token === loadToken) toast.push(`加载历史失败: ${(e as Error).message}`, 'err')
+    if (token === loadToken) loadError.value = (e as Error).message
   } finally {
     if (token === loadToken) loading.value = false
   }
@@ -162,6 +165,7 @@ async function openDetail(row: BrewRecordRow): Promise<void> {
       id: d.id,
       samples: parseSamples(d.samples),
       planName: d.planName ?? plan?.name ?? null,
+      samplesInvalid: d.samplesInvalid ?? false,
     }
     detailRow.value = d
     if (compareDetail.value?.id === d.id) compareDetail.value = null
@@ -238,17 +242,35 @@ async function savePatch(): Promise<void> {
 
 async function confirmDelete(): Promise<void> {
   if (deletingId.value == null) return
-  await api.recordDelete(deletingId.value)
-  if (detailRow.value?.id === deletingId.value) {
-    detail.value = null
-    detailRow.value = null
+  try {
+    await api.recordDelete(deletingId.value)
+    if (detailRow.value?.id === deletingId.value) {
+      detail.value = null
+      detailRow.value = null
+    }
+    if (compareDetail.value?.id === deletingId.value) {
+      compareDetail.value = null
+    }
+    deletingId.value = null
+    toast.push('记录已删除', 'info')
+    await load()
+  } catch (e) {
+    toast.push(`删除记录失败: ${(e as Error).message}`, 'err')
   }
-  if (compareDetail.value?.id === deletingId.value) {
-    compareDetail.value = null
+}
+
+function exportRecords(format: 'json' | 'csv', filtered: boolean): void {
+  const query = new URLSearchParams({ format })
+  if (filtered) {
+    if (filterPlanId.value !== '') query.set('planId', String(filterPlanId.value))
+    if (filterBean.value.trim()) query.set('beanName', filterBean.value.trim())
+    if (filterStartDate.value) query.set('startDate', String(new Date(`${filterStartDate.value}T00:00:00`).getTime()))
+    if (filterEndDate.value) query.set('endDate', String(new Date(`${filterEndDate.value}T23:59:59.999`).getTime()))
   }
-  deletingId.value = null
-  toast.push('记录已删除', 'info')
-  await load()
+  const anchor = document.createElement('a')
+  anchor.href = `/api/brewRecord/export?${query}`
+  anchor.download = format === 'json' ? 'timemore-backup.json' : 'timemore-records.csv'
+  anchor.click()
 }
 
 function fmtDate(ms: number): string {
@@ -305,7 +327,12 @@ const detailScaleHint = computed(() => {
     <div class="history-main">
       <header class="page-head">
         <h1>历史冲煮记录</h1>
-        <span class="total num">{{ total }} 条</span>
+        <div class="head-actions">
+          <button class="btn tiny" type="button" @click="exportRecords('json', true)">导出筛选 JSON</button>
+          <button class="btn tiny" type="button" @click="exportRecords('csv', true)">导出筛选 CSV</button>
+          <button class="btn tiny" type="button" @click="exportRecords('json', false)">备份全部数据</button>
+          <span class="total num">{{ total }} 条</span>
+        </div>
       </header>
 
       <div class="filter-bar" role="search" aria-label="筛选历史记录">
@@ -340,7 +367,11 @@ const detailScaleHint = computed(() => {
       </div>
 
       <div ref="tableWrapRef" class="table-wrap">
-        <p v-if="rows.length === 0 && !loading" class="empty">
+        <div v-if="loadError" class="empty error-state" role="alert">
+          <span>加载历史记录失败：{{ loadError }}</span>
+          <button class="btn tiny" type="button" @click="load">重试</button>
+        </div>
+        <p v-else-if="rows.length === 0 && !loading" class="empty">
           {{ hasFilter ? '没有符合条件的记录' : '还没有冲煮记录' }}
         </p>
         <table v-else class="table">
@@ -443,6 +474,7 @@ const detailScaleHint = computed(() => {
           :show-flow="showFlow"
           :height="220"
         />
+        <p v-if="detail.samplesInvalid" class="curve-warning" role="status">此记录的曲线数据已损坏，参数和备注仍可查看与编辑。</p>
 
         <div class="detail-grid">
           <div class="d-item"><span>时长</span><b class="num">{{ fmtDuration(detailRow.durationMs) }}</b></div>
@@ -628,6 +660,20 @@ const detailScaleHint = computed(() => {
 .page-head h1 {
   font-size: 20px;
   font-weight: 400;
+}
+
+.head-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.curve-warning,
+.error-state {
+  color: var(--err);
+  font-size: 12px;
 }
 
 .total {

@@ -308,6 +308,73 @@ test('分页参数越界收敛为合法值', async () => {
   assert.equal(r.data.size, 50)
 })
 
+test('导出 JSON/CSV 与统计使用相同筛选条件', async () => {
+  const created = await post('/api/brewRecord/save', {
+    mode: 'pour',
+    startedAt: 1_700_100_000_000,
+    durationMs: 120_000,
+    coffeeWeight: 15,
+    waterTotal: 240,
+    peakFlow: 3.5,
+    rating: 4,
+    beanName: '统计测试豆',
+    samples: { t: [0, 1000], w: [0, 240], f: [0, 3.5] },
+  })
+  assert.equal(created.ok, true)
+
+  const stats = await get('/api/brewRecord/stats?beanName=' + encodeURIComponent('统计测试豆'))
+  assert.equal(stats.ok, true)
+  assert.equal(stats.data.total, 1)
+  assert.equal(stats.data.averageRatio, 16)
+  assert.equal(stats.data.averageRating, 4)
+  assert.equal(stats.data.byBean[0].name, '统计测试豆')
+
+  const jsonExport = await fetch(base + '/api/brewRecord/export?beanName=' + encodeURIComponent('统计测试豆'))
+  assert.equal(jsonExport.status, 200)
+  const backup = await jsonExport.json()
+  assert.equal(backup.records.length, 1)
+  assert.equal(backup.records[0].samples.w[1], 240)
+  assert.ok(Array.isArray(backup.plans))
+
+  const csvExport = await fetch(base + '/api/brewRecord/export?format=csv&beanName=' + encodeURIComponent('统计测试豆'))
+  assert.equal(csvExport.status, 200)
+  const csv = await csvExport.text()
+  assert.ok(csv.replace(/^\uFEFF/, '').startsWith('startedAt,beanName'))
+  assert.ok(csv.includes('统计测试豆'))
+
+  await post(`/api/brewRecord/delete/${created.data.id}`, {})
+})
+
+test('接口拒绝非法筛选、评分与乱序采样时间', async () => {
+  const q = await raw('/api/brewRecord/pageQuery?planId=abc')
+  assert.equal(q.status, 400)
+  const date = await raw('/api/brewRecord/stats?startDate=NaN')
+  assert.equal(date.status, 400)
+  const rating = await postRaw('/api/brewRecord/save', {
+    mode: 'pour', startedAt: Date.now(), rating: 'abc',
+  })
+  assert.equal(rating.status, 400)
+  const samples = await postRaw('/api/brewRecord/save', {
+    mode: 'pour', startedAt: Date.now(), samples: { t: [0, 100, 50], w: [0, 1, 2], f: [0, 1, 1] },
+  })
+  assert.equal(samples.status, 400)
+  const plan = await postRaw('/api/brewPlan/save', { ...PLAN, coffeeWeight: -15 })
+  assert.equal(plan.status, 400)
+})
+
+test('历史详情遇到损坏曲线数据仍返回记录字段', async () => {
+  const created = await post('/api/brewRecord/save', {
+    mode: 'pour', startedAt: Date.now(), samples: { t: [0, 100], w: [0, 20], f: [0, 2] },
+  })
+  assert.equal(created.ok, true)
+  await dbm.db.execute('UPDATE brew_record SET samples=? WHERE id=?', ['{broken', created.data.id])
+  const detail = await get(`/api/brewRecord/getById/${created.data.id}`)
+  assert.equal(detail.ok, true)
+  assert.equal(detail.data.samples, null)
+  assert.equal(detail.data.samplesInvalid, true)
+  await post(`/api/brewRecord/delete/${created.data.id}`, {})
+})
+
 test('结构化冲煮参数：保存、部分更新与 beanName 筛选', async () => {
   const rec = await post('/api/brewRecord/save', {
     mode: 'pour',

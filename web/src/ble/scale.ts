@@ -16,6 +16,8 @@ export interface Scale {
   tare(): Promise<boolean>
   /** 主动读取电量（连接后补读 / 定时刷新；结果通过 battery 事件返回） */
   readBattery(): void
+  /** 切换设备单位，false 表示未收到确认 */
+  setUnit(unit: 0 | 1): Promise<boolean>
   timerStart(): Promise<boolean>
   timerPause(): Promise<boolean>
   timerReset(): Promise<boolean>

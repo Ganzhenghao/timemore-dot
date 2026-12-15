@@ -9,21 +9,25 @@ import { usePlansStore } from './stores/plans'
 import WeighView from './views/WeighView.vue'
 import PlansView from './views/PlansView.vue'
 import HistoryView from './views/HistoryView.vue'
+import StatsView from './views/StatsView.vue'
 import SettingsView from './views/SettingsView.vue'
 import AppToast from './components/AppToast.vue'
 import DeviceActions from './components/DeviceActions.vue'
 
-type Tab = 'weigh' | 'plans' | 'history' | 'settings'
+type Tab = 'weigh' | 'plans' | 'history' | 'stats' | 'settings'
 
 const device = useDeviceStore()
 const plans = usePlansStore()
-const tab = ref<Tab>((localStorage.getItem('tab') as Tab) || 'weigh')
+const validTabs: Tab[] = ['weigh', 'plans', 'history', 'stats', 'settings']
+const savedTab = localStorage.getItem('tab')
+const tab = ref<Tab>(validTabs.includes(savedTab as Tab) ? (savedTab as Tab) : 'weigh')
 watch(tab, (v) => localStorage.setItem('tab', v))
 
 const tabViews: Record<Tab, Component> = {
   weigh: WeighView,
   plans: PlansView,
   history: HistoryView,
+  stats: StatsView,
   settings: SettingsView,
 }
 /** KeepAlive 只接受单一子节点，故用动态组件承载各视图 */
@@ -33,14 +37,15 @@ const tabs: { key: Tab; label: string }[] = [
   { key: 'weigh', label: '称量' },
   { key: 'plans', label: '冲煮计划' },
   { key: 'history', label: '历史记录' },
+  { key: 'stats', label: '统计' },
   { key: 'settings', label: '设置' },
 ]
 
-const statusText = {
-  disconnected: '未连接',
-  connecting: '连接中…',
-  connected: device.isSimulator ? '仿真秤' : '已连接',
-} as const
+const statusText = computed(() => {
+  if (device.connectionState === 'disconnected') return '未连接'
+  if (device.connectionState === 'connecting') return '连接中…'
+  return device.isSimulator ? '仿真秤' : '已连接'
+})
 
 onMounted(() => {
   plans.load()
@@ -60,7 +65,7 @@ onMounted(() => {
 
       <div class="conn" :data-state="device.connectionState">
         <span class="conn-dot" aria-hidden="true"></span>
-        <span class="conn-text">{{ statusText[device.connectionState] }}</span>
+        <span class="conn-text">{{ statusText }}</span>
         <template v-if="device.isConnected">
           <span v-if="device.signalLost" class="conn-warn">信号丢失</span>
           <span v-else class="battery" :title="device.batteryTitle">

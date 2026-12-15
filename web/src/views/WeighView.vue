@@ -384,20 +384,14 @@ const stripInfo = computed(() => {
         <ol v-if="connectError.hints.length" class="ce-hints">
           <li v-for="(h, i) in connectError.hints" :key="i">{{ h }}</li>
         </ol>
-        <button
-          v-if="device.hasSelectedDevice"
-          class="btn tiny"
-          type="button"
-          :disabled="connecting"
-          @click="retryConnect()"
-        >
-          重试连接（不再选择设备）
-        </button>
       </div>
 
       <div class="connect-actions">
         <button class="btn primary" :disabled="connecting" @click="connect(false)">
           {{ connecting ? '搜索中…' : '连接 DOT 秤' }}
+        </button>
+        <button v-if="device.hasSelectedDevice" class="btn" type="button" :disabled="connecting" @click="retryConnect()">
+          {{ connecting ? '重连中…' : '重新连接已选择的秤' }}
         </button>
         <button class="btn" :disabled="connecting" @click="connect(true)">显示全部设备</button>
         <button class="btn ghost" :disabled="connecting" @click="connectSim()">启用仿真秤</button>
@@ -413,7 +407,7 @@ const stripInfo = computed(() => {
       <div class="weight-block">
         <div class="weight-label">重量</div>
         <div class="weight-value num" :class="weightClass">{{ weightText }}</div>
-        <div class="weight-unit">g</div>
+        <div class="weight-unit">{{ device.unit === 0 ? 'g' : 'oz' }}</div>
         <div v-if="device.overload" class="overload-tip">过载</div>
       </div>
 
@@ -426,12 +420,12 @@ const stripInfo = computed(() => {
         <div class="metric">
           <span class="m-label">流速</span>
           <span class="m-value num">{{ device.smoothedFlowGps.toFixed(1) }}</span>
-          <span class="m-unit">g/s</span>
+          <span class="m-unit">{{ device.unit === 0 ? 'g/s' : 'oz/s' }}</span>
         </div>
         <div class="metric">
           <span class="m-label">注水量</span>
           <span class="m-value num">{{ session.waterG.toFixed(1) }}</span>
-          <span class="m-unit">g</span>
+          <span class="m-unit">{{ device.unit === 0 ? 'g' : 'oz' }}</span>
         </div>
         <div class="metric">
           <span class="m-label">粉水比</span>

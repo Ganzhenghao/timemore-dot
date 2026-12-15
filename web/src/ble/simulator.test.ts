@@ -77,4 +77,17 @@ describe('ScaleSimulator', () => {
     vi.useRealTimers()
     await sim.disconnect()
   })
+
+  it('重复连接和重连只保留一个重量采样定时器', async () => {
+    vi.useFakeTimers()
+    const events: ScaleEvent[] = []
+    const sim = new ScaleSimulator((event) => events.push(event))
+    await sim.connect()
+    await sim.reconnect()
+    await vi.advanceTimersByTimeAsync(1000)
+    const weights = events.filter((event) => event.type === 'weight')
+    expect(weights).toHaveLength(10)
+    await sim.disconnect()
+    vi.useRealTimers()
+  })
 })

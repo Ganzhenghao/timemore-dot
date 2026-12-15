@@ -35,6 +35,8 @@ export const useDeviceStore = defineStore('device', () => {
   const batteryBars = ref(0)
   /** null = 尚未读到（UI 显示「—」），避免把未知电量当成 0% */
   const batteryPercent = ref<number | null>(null)
+  const unitReady = ref(false)
+  const unitError = ref('')
   const overload = ref(false)
   const unit = ref<0 | 1>(0)
   const rawWeightG = ref(0)
@@ -47,6 +49,7 @@ export const useDeviceStore = defineStore('device', () => {
 
   const scale = ref<Scale | null>(null)
   let pendingTareSettleUntil = 0
+  let unitCorrectionPending = false
   let signalTimer: ReturnType<typeof setInterval> | null = null
   let batteryRetryTimer: ReturnType<typeof setInterval> | null = null
   let batteryRefreshTimer: ReturnType<typeof setInterval> | null = null
@@ -104,22 +107,45 @@ export const useDeviceStore = defineStore('device', () => {
 
   async function connectReal(opts: { showAllDevices?: boolean } = {}) {
     isSimulator.value = false
+    unitReady.value = false
+    unitError.value = ''
     const s = ensureScale()
-    await s.connect(opts)
+    try {
+      await s.connect(opts)
+      unit.value = 0
+      unitReady.value = true
+    } catch (e) {
+      unitError.value = (e as Error).message
+      throw e
+    }
     startSignalWatch()
   }
 
   async function connectSim() {
     isSimulator.value = true
+    unitReady.value = false
+    unitError.value = ''
     const s = ensureScale()
     // 仿真秤没有 onDeviceInfo 回调，直接同步其静态信息
     deviceInfo.value = { ...s.info, modelMismatch: false }
     await s.connect()
+    await s.setUnit(0)
+    unit.value = 0
+    unitReady.value = true
     startSignalWatch()
   }
 
   async function reconnect() {
-    await ensureScale().reconnect()
+    unitReady.value = false
+    unitError.value = ''
+    try {
+      await ensureScale().reconnect()
+      unit.value = 0
+      unitReady.value = true
+    } catch (e) {
+      unitError.value = (e as Error).message
+      throw e
+    }
     startSignalWatch()
   }
 
@@ -134,6 +160,7 @@ export const useDeviceStore = defineStore('device', () => {
       return
     }
     stopBatteryRefresh()
+    unitReady.value = false
     batteryPercent.value = null
     batteryBars.value = 0
     stopSignalWatch()
@@ -191,6 +218,16 @@ export const useDeviceStore = defineStore('device', () => {
         break
       case 'unit':
         unit.value = e.unit
+        if (e.unit === 1 && connectionState.value === 'connected' && !unitCorrectionPending) {
+          unitReady.value = false
+          unitCorrectionPending = true
+          void scale.value?.setUnit(0).then((ok) => {
+            unitReady.value = ok
+            unitError.value = ok ? '' : '秤未确认切换为克，请重新连接设备'
+          }).finally(() => {
+            unitCorrectionPending = false
+          })
+        }
         break
       default:
         break
@@ -239,6 +276,8 @@ export const useDeviceStore = defineStore('device', () => {
     batteryColor,
     overload,
     unit,
+    unitReady,
+    unitError,
     rawWeightG,
     tareOffsetG,
     displayWeightG,
