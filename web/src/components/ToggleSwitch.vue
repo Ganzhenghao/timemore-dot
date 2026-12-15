@@ -2,8 +2,9 @@
 /**
  * 开关：Chrome 尚未支持 input switch 属性，采用 styled checkbox + role="switch"
  * （modern-web-guidance switch 指南的回退方案），行为与原生 checkbox 一致。
+ * hideLabel 用于设置页这类标题在卡片左侧、开关独立成行的场景，文字转入 sr-only。
  */
-defineProps<{ modelValue: boolean; label: string; disabled?: boolean }>()
+defineProps<{ modelValue: boolean; label: string; disabled?: boolean; hideLabel?: boolean }>()
 const emit = defineEmits<{ 'update:modelValue': [v: boolean] }>()
 
 function onInput(e: Event): void {
@@ -13,7 +14,7 @@ function onInput(e: Event): void {
 
 <template>
   <label class="switch-row" :class="{ disabled }">
-    <span class="switch-label">{{ label }}</span>
+    <span class="switch-label" :class="{ 'sr-only': hideLabel }">{{ label }}</span>
     <input
       :id="`sw-${label}`"
       type="checkbox"
@@ -21,6 +22,7 @@ function onInput(e: Event): void {
       class="switch-input"
       :checked="modelValue"
       :disabled="disabled"
+      :aria-label="hideLabel ? label : undefined"
       @change="onInput"
     />
   </label>
@@ -45,11 +47,24 @@ function onInput(e: Event): void {
   color: var(--tx-mute);
 }
 
+.switch-label.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  border: 0;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  overflow: hidden;
+  white-space: nowrap;
+}
+
 .switch-input {
   appearance: none;
-  width: 40px;
-  height: 24px;
-  border-radius: 12px;
+  width: 38px;
+  height: 21px;
+  border-radius: 999px;
   background: var(--bg-raise);
   border: 1px solid var(--bd-strong);
   position: relative;
@@ -64,8 +79,8 @@ function onInput(e: Event): void {
   position: absolute;
   top: 2px;
   left: 2px;
-  width: 18px;
-  height: 18px;
+  width: 15px;
+  height: 15px;
   border-radius: 50%;
   background: var(--tx-mute);
   transition:
@@ -74,13 +89,13 @@ function onInput(e: Event): void {
 }
 
 .switch-input:checked {
-  background: rgba(200, 169, 110, 0.25);
-  border-color: var(--ac);
+  background: linear-gradient(135deg, var(--ac), var(--ac-bright));
+  border-color: transparent;
 }
 
 .switch-input:checked::before {
-  transform: translateX(16px);
-  background: var(--ac);
+  transform: translateX(17px);
+  background: var(--bg);
 }
 
 .switch-input:focus-visible {

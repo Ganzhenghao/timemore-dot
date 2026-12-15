@@ -23,14 +23,31 @@ const feedback = ref<{ command: ShortcutCommand | null; text: string; error: boo
   error: false,
 })
 
+/** 把 formatShortcut 的输出拆成键帽片段：组合键按“ + ”分隔，连按键带 × 2 后缀。 */
+function keycapParts(binding: ShortcutBinding | null): { keys: string[]; times2: boolean } {
+  const text = formatShortcut(binding, platform)
+  if (text.endsWith(' × 2')) {
+    return { keys: [text.slice(0, -4)], times2: true }
+  }
+  return { keys: text.split(' + '), times2: false }
+}
+
 const groups = computed(() => [
   {
     label: '全局操作',
-    rows: SHORTCUT_DEFINITIONS.filter((item) => item.scope === 'global'),
+    rows: SHORTCUT_DEFINITIONS.filter((item) => item.scope === 'global').map((item) => ({
+      definition: item,
+      binding: shortcuts.bindings[item.command],
+      keycaps: keycapParts(shortcuts.bindings[item.command]),
+    })),
   },
   {
     label: '称量工作台',
-    rows: SHORTCUT_DEFINITIONS.filter((item) => item.scope === 'weigh'),
+    rows: SHORTCUT_DEFINITIONS.filter((item) => item.scope === 'weigh').map((item) => ({
+      definition: item,
+      binding: shortcuts.bindings[item.command],
+      keycaps: keycapParts(shortcuts.bindings[item.command]),
+    })),
   },
 ])
 
@@ -168,11 +185,17 @@ function resetAll(): void {
 </script>
 
 <template>
-  <section class="shortcuts-card" aria-labelledby="shortcuts-title">
-    <header class="card-head">
-      <div>
-        <h2 id="shortcuts-title">快捷键与手势</h2>
-        <p class="card-desc">
+  <section class="shortcuts-section" aria-labelledby="shortcuts-title">
+    <header class="section-head">
+      <div class="section-head-text">
+        <h2 id="shortcuts-title" class="section-title">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="2.5" y="5" width="19" height="14" rx="2.5" />
+            <path d="M6.5 9h.01M10 9h.01M13.5 9h.01M17 9h.01M6.5 12.5h.01M10 12.5h.01M13.5 12.5h4M7.5 16h9" />
+          </svg>
+          <span>快捷键与手势</span>
+        </h2>
+        <p class="section-desc">
           称量操作可录制组合键，也可连续按两次同一个键。设置立即生效并自动保存到数据库。
         </p>
       </div>
@@ -184,106 +207,103 @@ function resetAll(): void {
     </div>
 
     <section v-for="group in groups" :key="group.label" class="shortcut-group">
-      <h3>{{ group.label }}</h3>
-      <div class="binding-list">
-        <div v-for="definition in group.rows" :key="definition.command" class="binding-row">
-          <div class="binding-copy">
-            <span class="binding-label">{{ definition.label }}</span>
-            <span class="binding-desc">{{ definition.description }}</span>
-          </div>
-
-          <div class="binding-controls">
-            <button
-              type="button"
-              class="record-btn"
-              :class="{ recording: recording === definition.command }"
-              :aria-pressed="recording === definition.command"
-              :data-shortcut-command="definition.command"
-              @click="beginRecording(definition.command)"
-              @keydown="onRecorderKeydown($event, definition.command)"
-              @blur="onRecorderBlur(definition.command)"
-            >
-              {{
-                recording === definition.command
-                  ? '请按快捷键…'
-                  : formatShortcut(shortcuts.bindings[definition.command], platform)
-              }}
-            </button>
-            <button
-              type="button"
-              class="text-btn"
-              :disabled="shortcuts.bindings[definition.command] == null"
-              @click="clear(definition.command)"
-            >
-              清除
-            </button>
-            <button
-              type="button"
-              class="text-btn"
-              :disabled="
-                shortcutBindingsEqual(
-                  shortcuts.bindings[definition.command],
-                  shortcuts.defaults[definition.command],
-                )
-              "
-              @click="reset(definition.command)"
-            >
-              默认
-            </button>
-          </div>
-
-          <p
-            v-if="feedback.command === definition.command && feedback.text"
-            class="binding-feedback"
-            :class="{ error: feedback.error }"
-            :role="feedback.error ? 'alert' : 'status'"
-          >
-            {{ feedback.text }}
-          </p>
+      <h3 class="group-eyebrow">{{ group.label }}</h3>
+      <div v-for="row in group.rows" :key="row.definition.command" class="binding-row">
+        <div class="binding-copy">
+          <div class="binding-label">{{ row.definition.label }}</div>
+          <div class="binding-desc">{{ row.definition.description }}</div>
         </div>
+
+        <div class="binding-controls">
+          <button
+            type="button"
+            class="record-btn"
+            :class="{ recording: recording === row.definition.command }"
+            :aria-pressed="recording === row.definition.command"
+            :data-shortcut-command="row.definition.command"
+            @click="beginRecording(row.definition.command)"
+            @keydown="onRecorderKeydown($event, row.definition.command)"
+            @blur="onRecorderBlur(row.definition.command)"
+          >
+            <span v-if="recording === row.definition.command" class="recording-hint">请按快捷键…</span>
+            <span v-else-if="row.binding" class="kbd-keys">
+              <kbd v-for="key in row.keycaps.keys" :key="key">{{ key }}</kbd>
+              <span v-if="row.keycaps.times2" class="kbd-times">× 2</span>
+            </span>
+            <span v-else class="kbd-empty">未设置</span>
+          </button>
+          <button
+            type="button"
+            class="text-btn"
+            :disabled="row.binding == null"
+            @click="clear(row.definition.command)"
+          >
+            清除
+          </button>
+          <button
+            type="button"
+            class="text-btn"
+            :disabled="
+              shortcutBindingsEqual(row.binding, shortcuts.defaults[row.definition.command])
+            "
+            @click="reset(row.definition.command)"
+          >
+            默认
+          </button>
+        </div>
+
+        <p
+          v-if="feedback.command === row.definition.command && feedback.text"
+          class="binding-feedback"
+          :class="{ error: feedback.error }"
+          :role="feedback.error ? 'alert' : 'status'"
+        >
+          {{ feedback.text }}
+        </p>
       </div>
     </section>
   </section>
 </template>
 
 <style scoped>
-.shortcuts-card {
-  border: 1px solid var(--bd);
-  border-radius: 6px;
-  background: var(--bg-soft);
-  padding: 20px 24px 14px;
-}
-
-.shortcuts-card h2 {
-  margin-bottom: 8px;
-  font-size: 15px;
-  font-weight: 500;
-}
-
-.shortcuts-card .card-desc {
-  color: var(--tx-mute);
-  font-size: 13px;
-  line-height: 1.7;
-}
-
-.card-head {
+.section-head {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 20px;
+  gap: 16px;
 }
 
-.card-head .card-desc {
-  margin-bottom: 10px;
+.section-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: Georgia, 'Times New Roman', serif;
+  font-size: 16px;
+  font-weight: 400;
+  letter-spacing: 0.1em;
+  color: var(--ac-bright);
+}
+
+.section-title svg {
+  width: 15px;
+  height: 15px;
+  color: var(--ac);
+}
+
+.section-desc {
+  margin-top: 4px;
+  color: var(--tx-mute);
+  font-size: 12.5px;
+  line-height: 1.6;
 }
 
 .reset-all {
   flex-shrink: 0;
-  color: var(--tx-mute);
+  padding: 6px 12px;
   border: 1px solid var(--bd-strong);
-  border-radius: 4px;
-  padding: 5px 10px;
-  font-size: 11px;
+  border-radius: 6px;
+  color: var(--tx-mute);
+  font-size: 12px;
 }
 
 .reset-all:hover {
@@ -292,25 +312,21 @@ function resetAll(): void {
 }
 
 .global-feedback {
+  margin-top: 10px;
   color: var(--ok);
   font-size: 12px;
-  margin: 6px 0 2px;
 }
 
 .shortcut-group {
   margin-top: 18px;
 }
 
-.shortcut-group h3 {
+.group-eyebrow {
+  margin-bottom: 8px;
   color: var(--ac);
   font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.08em;
-}
-
-.binding-list {
-  margin-top: 6px;
-  border-top: 1px solid var(--bd);
 }
 
 .binding-row {
@@ -318,8 +334,17 @@ function resetAll(): void {
   grid-template-columns: minmax(0, 1fr) auto;
   gap: 6px 16px;
   align-items: center;
-  padding: 11px 0;
-  border-bottom: 1px solid var(--bd);
+  min-width: 0;
+  margin-bottom: 8px;
+  padding: 13px 16px;
+  border: 1px solid var(--bd);
+  border-radius: 9px;
+  background: var(--bg-soft);
+  transition: border-color 0.15s;
+}
+
+.binding-row:hover {
+  border-color: rgba(200, 169, 110, 0.35);
 }
 
 .binding-copy {
@@ -329,10 +354,12 @@ function resetAll(): void {
 }
 
 .binding-label {
-  font-size: 13px;
+  font-size: 13.5px;
+  color: var(--tx);
 }
 
 .binding-desc {
+  margin-top: 2px;
   color: var(--tx-mute);
   font-size: 11px;
   line-height: 1.5;
@@ -342,22 +369,22 @@ function resetAll(): void {
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 5px;
+  gap: 6px;
 }
 
 .record-btn {
-  min-width: 138px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 110px;
   max-width: 240px;
   min-height: 32px;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--ac-bright);
-  background: var(--bg-raise);
+  padding: 3px 10px;
   border: 1px solid var(--bd-strong);
-  border-radius: 4px;
-  padding: 5px 10px;
-  font: 12px var(--num-font);
+  border-radius: 7px;
+  background: var(--bg);
+  cursor: pointer;
 }
 
 .record-btn:hover,
@@ -366,15 +393,56 @@ function resetAll(): void {
 }
 
 .record-btn.recording {
-  color: var(--tx);
   border-style: dashed;
+  animation: breathe 1.1s ease-in-out infinite;
+}
+
+.recording-hint {
+  color: var(--ac-bright);
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+.kbd-keys {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.record-btn kbd {
+  min-width: 21px;
+  padding: 2px 6px;
+  text-align: center;
+  background: var(--bg-raise);
+  border: 1px solid var(--bd-strong);
+  border-bottom-width: 2px;
+  border-radius: 5px;
+  color: var(--ac-bright);
+  font: 11px var(--num-font);
+}
+
+.kbd-times {
+  margin-left: 2px;
+  color: var(--tx-mute);
+  font-size: 11px;
+}
+
+.kbd-empty {
+  color: var(--tx-faint);
+  font-size: 12px;
+}
+
+@keyframes breathe {
+  50% {
+    border-color: rgba(200, 169, 110, 0.35);
+  }
 }
 
 .text-btn {
   min-height: 30px;
-  color: var(--tx-mute);
-  border-radius: 4px;
   padding: 4px 6px;
+  border-radius: 5px;
+  color: var(--tx-mute);
   font-size: 11px;
 }
 
@@ -398,15 +466,19 @@ function resetAll(): void {
   color: var(--err);
 }
 
+@media (prefers-reduced-motion: reduce) {
+  .record-btn.recording {
+    animation: none;
+  }
+}
+
 @media (max-width: 620px) {
-  .card-head,
-  .binding-row {
-    grid-template-columns: 1fr;
+  .section-head {
+    flex-direction: column;
   }
 
-  .card-head {
-    display: flex;
-    flex-direction: column;
+  .binding-row {
+    grid-template-columns: 1fr;
   }
 
   .binding-controls {
@@ -416,6 +488,7 @@ function resetAll(): void {
 
   .record-btn {
     flex: 1 1 150px;
+    max-width: none;
   }
 }
 </style>
