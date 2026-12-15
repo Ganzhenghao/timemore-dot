@@ -35,9 +35,18 @@ onMounted(async () => {
 
     <section class="card" aria-labelledby="brew-title">
       <h2 id="brew-title">冲煮行为</h2>
-      <div class="db-row">
-        <span class="k">计划结束</span>
-        <ToggleSwitch v-model="session.autoStopOnPlanEnd" label="计划最后一步结束后自动停止并保存" />
+      <div class="brew-settings">
+        <div class="brew-row">
+          <span class="k">冲煮计划</span>
+          <ToggleSwitch v-model="session.rememberLastPlan" label="默认选择上次的计划" />
+        </div>
+        <div class="brew-row">
+          <span class="k">计划结束</span>
+          <div class="stop-options">
+            <ToggleSwitch v-model="session.autoStopOnPlanEnd" label="最后一步结束后立即停止并保存" />
+            <ToggleSwitch v-model="session.autoStopOnScaleRemoved" label="咖啡器具从秤上拿下时停止并保存" />
+          </div>
+        </div>
       </div>
     </section>
 
@@ -202,6 +211,32 @@ h1 {
   display: flex;
   flex-direction: column;
   gap: 10px;
+}
+
+.brew-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.brew-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  font-size: 13px;
+}
+
+.brew-row .k {
+  color: var(--tx-mute);
+  min-width: 64px;
+  flex-shrink: 0;
+}
+
+.stop-options {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
 }
 
 .db-row {

@@ -41,7 +41,18 @@ const filterPlanId = ref<number | ''>('')
 const filterBean = ref('')
 const filterStartDate = ref('')
 const filterEndDate = ref('')
-let beanDebounce: ReturnType<typeof setTimeout> | null = null
+interface AppliedHistoryFilter {
+  planId: number | ''
+  beanName: string
+  startDate: string
+  endDate: string
+}
+const appliedFilter = ref<AppliedHistoryFilter>({
+  planId: '',
+  beanName: '',
+  startDate: '',
+  endDate: '',
+})
 
 const detail = ref<{
   id: number
@@ -68,6 +79,13 @@ const deletingId = ref<number | null>(null)
 
 const totalPages = computed(() => Math.max(1, Math.ceil(total.value / size.value)))
 const hasFilter = computed(
+  () =>
+    appliedFilter.value.planId !== '' ||
+    appliedFilter.value.beanName !== '' ||
+    appliedFilter.value.startDate !== '' ||
+    appliedFilter.value.endDate !== '',
+)
+const hasDraftFilter = computed(
   () => filterPlanId.value !== '' || filterBean.value.trim() !== '' || filterStartDate.value !== '' || filterEndDate.value !== '',
 )
 /** 库里一条记录都没有（区别于「筛选后无结果」），右栏给首次使用引导而不是「未选择」 */
@@ -82,13 +100,14 @@ async function load(): Promise<void> {
   loading.value = true
   loadError.value = ''
   try {
-    const startDate = filterStartDate.value ? new Date(`${filterStartDate.value}T00:00:00`).getTime() : undefined
-    const endDate = filterEndDate.value ? new Date(`${filterEndDate.value}T23:59:59.999`).getTime() : undefined
+    const filter = appliedFilter.value
+    const startDate = filter.startDate ? new Date(`${filter.startDate}T00:00:00`).getTime() : undefined
+    const endDate = filter.endDate ? new Date(`${filter.endDate}T23:59:59.999`).getTime() : undefined
     const r = await api.recordPageQuery({
       page: page.value,
       size: size.value,
-      planId: filterPlanId.value === '' ? undefined : filterPlanId.value,
-      beanName: filterBean.value.trim() || undefined,
+      planId: filter.planId === '' ? undefined : filter.planId,
+      beanName: filter.beanName || undefined,
       startDate: Number.isFinite(startDate) ? startDate : undefined,
       endDate: Number.isFinite(endDate) ? endDate : undefined,
     })
@@ -136,13 +155,14 @@ function onPagerChange(payload: { page?: number; size?: number }): void {
 }
 
 function applyFilter(): void {
+  appliedFilter.value = {
+    planId: filterPlanId.value,
+    beanName: filterBean.value.trim(),
+    startDate: filterStartDate.value,
+    endDate: filterEndDate.value,
+  }
   page.value = 1
   void load()
-}
-
-function onBeanFilterInput(): void {
-  if (beanDebounce) clearTimeout(beanDebounce)
-  beanDebounce = setTimeout(applyFilter, 260)
 }
 
 function resetFilter(): void {
@@ -262,10 +282,11 @@ async function confirmDelete(): Promise<void> {
 function exportRecords(format: 'json' | 'csv', filtered: boolean): void {
   const query = new URLSearchParams({ format })
   if (filtered) {
-    if (filterPlanId.value !== '') query.set('planId', String(filterPlanId.value))
-    if (filterBean.value.trim()) query.set('beanName', filterBean.value.trim())
-    if (filterStartDate.value) query.set('startDate', String(new Date(`${filterStartDate.value}T00:00:00`).getTime()))
-    if (filterEndDate.value) query.set('endDate', String(new Date(`${filterEndDate.value}T23:59:59.999`).getTime()))
+    const filter = appliedFilter.value
+    if (filter.planId !== '') query.set('planId', String(filter.planId))
+    if (filter.beanName) query.set('beanName', filter.beanName)
+    if (filter.startDate) query.set('startDate', String(new Date(`${filter.startDate}T00:00:00`).getTime()))
+    if (filter.endDate) query.set('endDate', String(new Date(`${filter.endDate}T23:59:59.999`).getTime()))
   }
   const anchor = document.createElement('a')
   anchor.href = `/api/brewRecord/export?${query}`
@@ -335,8 +356,8 @@ const detailScaleHint = computed(() => {
         </div>
       </header>
 
-      <div class="filter-bar" role="search" aria-label="筛选历史记录">
-        <select v-model="filterPlanId" class="filter-control" aria-label="按计划筛选" @change="applyFilter">
+      <form class="filter-bar" role="search" aria-label="筛选历史记录" @submit.prevent="applyFilter">
+        <select v-model="filterPlanId" class="filter-control" aria-label="按计划筛选">
           <option value="">全部计划</option>
           <option v-for="p in plans.list" :key="p.id" :value="p.id">{{ p.name }}</option>
         </select>
@@ -346,14 +367,12 @@ const detailScaleHint = computed(() => {
           type="text"
           placeholder="搜索豆名…"
           aria-label="按豆名搜索"
-          @input="onBeanFilterInput"
         />
         <input
           v-model="filterStartDate"
           class="filter-control num"
           type="date"
           aria-label="开始日期"
-          @change="applyFilter"
         />
         <span class="filter-sep">至</span>
         <input
@@ -361,10 +380,10 @@ const detailScaleHint = computed(() => {
           class="filter-control num"
           type="date"
           aria-label="结束日期"
-          @change="applyFilter"
         />
-        <button v-if="hasFilter" class="btn tiny" type="button" @click="resetFilter">重置</button>
-      </div>
+        <button class="btn primary tiny" type="submit">查询</button>
+        <button v-if="hasFilter || hasDraftFilter" class="btn tiny" type="button" @click="resetFilter">重置</button>
+      </form>
 
       <div ref="tableWrapRef" class="table-wrap">
         <div v-if="loadError" class="empty error-state" role="alert">

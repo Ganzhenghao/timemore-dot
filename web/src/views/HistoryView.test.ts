@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import type { BrewRecordDetail, BrewRecordRow } from '../api/client'
+import { usePlansStore } from '../stores/plans'
 
 const mocks = vi.hoisted(() => ({
   recordPageQuery: vi.fn(),
@@ -96,6 +97,42 @@ describe('HistoryView（分页状态与边界）', () => {
     wrapper.unmount()
   })
 
+  it('筛选条件只在点击查询后生效', async () => {
+    const plans = usePlansStore()
+    plans.list = [
+      {
+        id: 1,
+        name: '经典三段式',
+        coffeeWeight: 15,
+        ratio: 16,
+        steps: [],
+        createdAt: 1,
+        updatedAt: 1,
+      },
+    ]
+    const wrapper = mount(HistoryView)
+    await flushPromises()
+    const initialCalls = mocks.recordPageQuery.mock.calls.length
+
+    await wrapper.get('select[aria-label="按计划筛选"]').setValue('1')
+    await wrapper.get('input[aria-label="按豆名搜索"]').setValue('耶加雪菲')
+    await wrapper.get('input[aria-label="开始日期"]').setValue('2026-12-01')
+    await wrapper.get('input[aria-label="结束日期"]').setValue('2026-12-15')
+    await flushPromises()
+    expect(mocks.recordPageQuery).toHaveBeenCalledTimes(initialCalls)
+
+    await wrapper.get('form[role="search"]').trigger('submit')
+    await flushPromises()
+    expect(lastQuery()).toMatchObject({
+      page: 1,
+      planId: 1,
+      beanName: '耶加雪菲',
+      startDate: new Date('2026-12-01T00:00:00').getTime(),
+      endDate: new Date('2026-12-15T23:59:59.999').getTime(),
+    })
+    wrapper.unmount()
+  })
+
   it('右栏空态区分「未选择记录」与「还没有冲煮记录」', async () => {
     mocks.recordPageQuery.mockResolvedValue(page(0, []))
     const wrapper = mount(HistoryView)
@@ -105,6 +142,7 @@ describe('HistoryView（分页状态与边界）', () => {
     // 筛选后无结果时仍提示「未选择」，避免误导为库里没有数据
     mocks.recordPageQuery.mockResolvedValue(page(0, []))
     await wrapper.get('input[aria-label="开始日期"]').setValue('2026-12-01')
+    await wrapper.get('form[role="search"]').trigger('submit')
     await flushPromises()
     expect(wrapper.get('.detail-empty-title').text()).toBe('未选择记录')
     wrapper.unmount()
@@ -139,9 +177,10 @@ describe('HistoryView（分页状态与边界）', () => {
     const wrapper = mount(HistoryView)
     await flushPromises()
 
-    // 第一次请求还挂着时改开始日期，第二次请求先返回
+    // 第一次请求还挂着时提交新开始日期，第二次请求先返回
     mocks.recordPageQuery.mockResolvedValueOnce(page(1, [row(99)]))
     await wrapper.get('input[aria-label="开始日期"]').setValue('2026-12-01')
+    await wrapper.get('form[role="search"]').trigger('submit')
     await flushPromises()
     expect(wrapper.findAll('.table tbody tr')).toHaveLength(1)
 

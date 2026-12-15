@@ -7,6 +7,15 @@ import { defineStore } from 'pinia'
 import { BrewSession, type BrewMeta } from '../core/brewSession'
 import { effectiveSteps, stepAt, targetAt, type BrewPlan, type PlanStep } from '../core/planModel'
 import { pushRecentBean, RECENT_BEANS_STORAGE_KEY } from '../core/pourConfig'
+import {
+  loadAutoStopMode,
+  loadLastBrewPlanId,
+  loadRememberLastPlan,
+  saveAutoStopMode,
+  saveLastBrewPlanId,
+  saveRememberLastPlan,
+} from '../core/brewPreferences'
+import { ScaleRemovalDetector } from '../core/planAutoStop'
 import { api } from '../api/client'
 import { useDeviceStore } from './device'
 import { usePlansStore } from './plans'
@@ -23,11 +32,27 @@ export const useSessionStore = defineStore('session', () => {
   const nowMs = ref(Date.now())
   const autoStart = ref(localStorage.getItem('autoStart') !== '0')
   const scaleTarget = ref(localStorage.getItem('scaleTarget') !== '0')
-  const autoStopOnPlanEnd = ref(localStorage.getItem('autoStopOnPlanEnd') === '1')
+  const rememberLastPlan = ref(loadRememberLastPlan(localStorage))
+  const autoStopMode = ref(loadAutoStopMode(localStorage))
+  const autoStopOnPlanEnd = computed({
+    get: () => autoStopMode.value === 'planEnd',
+    set: (enabled: boolean) => {
+      if (enabled) autoStopMode.value = 'planEnd'
+      else if (autoStopMode.value === 'planEnd') autoStopMode.value = 'none'
+    },
+  })
+  const autoStopOnScaleRemoved = computed({
+    get: () => autoStopMode.value === 'scaleRemoved',
+    set: (enabled: boolean) => {
+      if (enabled) autoStopMode.value = 'scaleRemoved'
+      else if (autoStopMode.value === 'scaleRemoved') autoStopMode.value = 'none'
+    },
+  })
   const selectedPlanId = ref<number | null>(null)
   const armingCountdown = ref(0)
   const brewMeta = reactive<BrewMeta>(loadBrewMeta())
   const recentBeans = ref<string[]>(loadRecentBeans())
+  const scaleRemovalDetector = new ScaleRemovalDetector()
   let coffeeUpdateInFlight = false
 
   function loadRecentBeans(): string[] {
@@ -71,6 +96,19 @@ export const useSessionStore = defineStore('session', () => {
     const now = Date.now()
     nowMs.value = now
     session.onSample(now, displayW, flow)
+    if (autoStopMode.value === 'scaleRemoved') {
+      const shouldStop = scaleRemovalDetector.sample({
+        nowMs: now,
+        running: session.state === 'running',
+        planBound: activePlan.value != null,
+        weightG: displayW,
+        peakWeightG: session.waterTotalG,
+        weightAvailable: device.unitReady && !device.overload,
+      })
+      if (shouldStop) void stop()
+    } else {
+      scaleRemovalDetector.cancelHold()
+    }
   })
 
   // ── 计时显示 tick ────────────────────────────────────────────────────
@@ -85,7 +123,10 @@ export const useSessionStore = defineStore('session', () => {
     }
     if (session.state === 'running' && activeSteps.value.length > 0) {
       audio.onTick(elapsedMs.value / 1000, activeSteps.value)
-      if (autoStopOnPlanEnd.value && elapsedMs.value >= Math.max(...activeSteps.value.map((step) => step.endS)) * 1000) {
+      if (
+        autoStopMode.value === 'planEnd' &&
+        elapsedMs.value >= Math.max(...activeSteps.value.map((step) => step.endS)) * 1000
+      ) {
         void stop()
       }
     }
@@ -93,7 +134,32 @@ export const useSessionStore = defineStore('session', () => {
   onScopeDispose(() => clearInterval(tickTimer))
   watch(autoStart, (v) => localStorage.setItem('autoStart', v ? '1' : '0'))
   watch(scaleTarget, (v) => localStorage.setItem('scaleTarget', v ? '1' : '0'))
-  watch(autoStopOnPlanEnd, (v) => localStorage.setItem('autoStopOnPlanEnd', v ? '1' : '0'))
+  watch(rememberLastPlan, (v) => saveRememberLastPlan(localStorage, v))
+  watch(autoStopMode, (v) => saveAutoStopMode(localStorage, v), { immediate: true })
+  watch(
+    () => session.state,
+    (state) => {
+      if (state !== 'running') scaleRemovalDetector.cancelHold()
+    },
+  )
+  watch(
+    () => [session.state, session.planId] as const,
+    ([state, planId]) => {
+      if (state === 'running' && planId != null) saveLastBrewPlanId(localStorage, planId)
+    },
+    { flush: 'sync' },
+  )
+  watch(
+    () => plans.loaded,
+    (loaded) => {
+      if (!loaded || !rememberLastPlan.value) return
+      const lastId = loadLastBrewPlanId(localStorage)
+      if (lastId == null) return
+      if (plans.list.some((plan) => plan.id === lastId)) selectedPlanId.value = lastId
+      else saveLastBrewPlanId(localStorage, null)
+    },
+    { immediate: true },
+  )
 
   const elapsedMs = computed(() => Math.max(0, session.elapsedMs(nowMs.value)))
   /** 预备倒计时剩余毫秒；主按钮进度条用 */
@@ -208,6 +274,7 @@ export const useSessionStore = defineStore('session', () => {
       session.reset()
       audio.reset()
     }
+    scaleRemovalDetector.reset()
     if (autoStart.value) {
       session.arm(Date.now(), device.displayWeightG)
       armingCountdown.value = Math.ceil(session.config.armDelayMs / 1000)
@@ -289,6 +356,7 @@ export const useSessionStore = defineStore('session', () => {
     session.coffeeWeight = coffee
     session.planId = planId
     selectedPlanId.value = planId
+    scaleRemovalDetector.reset()
     armOrStart()
   }
 
@@ -313,7 +381,10 @@ export const useSessionStore = defineStore('session', () => {
     session,
     autoStart,
     scaleTarget,
+    rememberLastPlan,
+    autoStopMode,
     autoStopOnPlanEnd,
+    autoStopOnScaleRemoved,
     selectedPlanId,
     brewMeta,
     recentBeans,
