@@ -168,12 +168,12 @@ function resetAll(): void {
 </script>
 
 <template>
-  <section class="card shortcuts-card" aria-labelledby="shortcuts-title">
+  <section class="shortcuts-card" aria-labelledby="shortcuts-title">
     <header class="card-head">
       <div>
         <h2 id="shortcuts-title">快捷键与手势</h2>
         <p class="card-desc">
-          称量操作可录制组合键，也可连续按两次同一个键。设置立即生效并保存在当前浏览器。
+          称量操作可录制组合键，也可连续按两次同一个键。设置立即生效并自动保存到数据库。
         </p>
       </div>
       <button type="button" class="reset-all" @click="resetAll">恢复全部默认</button>
@@ -248,7 +248,22 @@ function resetAll(): void {
 
 <style scoped>
 .shortcuts-card {
-  padding-bottom: 14px;
+  border: 1px solid var(--bd);
+  border-radius: 6px;
+  background: var(--bg-soft);
+  padding: 20px 24px 14px;
+}
+
+.shortcuts-card h2 {
+  margin-bottom: 8px;
+  font-size: 15px;
+  font-weight: 500;
+}
+
+.shortcuts-card .card-desc {
+  color: var(--tx-mute);
+  font-size: 13px;
+  line-height: 1.7;
 }
 
 .card-head {

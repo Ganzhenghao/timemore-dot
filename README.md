@@ -48,9 +48,9 @@
 
 ### 语音提示音与设置
 
-设置页提供手冲阶段提示音与中文语音播报配置（支持倒数滴答、提前 3 秒 / 5 秒提醒、音量调节与试听），同时只读展示当前数据存储后端配置及已连接设备的型号、固件、制造商与电量信息。
+设置页通过侧边导航管理冲煮行为、快捷键与语音提示音，修改后立即生效并自动保存到数据库，连续拖动音量等操作会合并提交。语音配置支持倒数滴答、提前 3 秒 / 5 秒提醒、音量调节与试听。
 
-![设置：语音提示音、数据存储与设备信息](<imgs/11-设置-提示音与存储.png>)
+顶部「关于」页集中展示当前数据存储后端、已连接设备的型号、固件、制造商与电量，以及项目协议与浏览器限制说明。
 
 ## 典型使用流程
 
@@ -112,7 +112,7 @@ npm run dev          # 后端 :3001 + 前端 Vite :7777（/api 代理至 :3001�
 测试与预检：
 
 ```bash
-npm test             # 后端 node:test + 前端 vitest（共 12 个测试套件）
+npm test             # 后端 node:test + 前端 vitest
 npm run db:check     # 启动前数据库配置预检（不启动服务、不建表）
 npm run verify:crc   # 复核协议 CRC 字节结论
 ```
@@ -122,9 +122,9 @@ npm run verify:crc   # 复核协议 CRC 字节结论
 
 ## 数据存储配置（启动前选择）
 
-默认使用项目内 SQLite（`data/timemore.db`，WAL 模式）。首次启动会自动生成 `config/database.json`（已 gitignore），修改后重启 `npm start` 生效；设置页仅只读展示当前配置（MySQL 密码不回传前端）。
+默认使用项目内 SQLite（`data/timemore.db`，WAL 模式）。首次启动会自动生成 `config/database.json`（已 gitignore），修改后重启 `npm start` 生效；「关于」页仅只读展示当前配置（MySQL 密码不回传前端）。
 
-两套表结构均无物理外键，启动时自动建表；已有旧库启动时会自动增量补齐新增列（`planName`、`planSnapshot`、`beanName`、`grindSetting`、`waterTemp`、`dripper`），无需手工迁移。首次建表时会写入默认「经典三段式」计划，用户删除后重启不会重复补写。
+两套表结构均无物理外键，启动时自动建表；已有旧库启动时会自动增量补齐新增列（`planName`、`planSnapshot`、`beanName`、`grindSetting`、`waterTemp`、`dripper`），无需手工迁移。首次建表时会写入默认「经典三段式」计划，用户删除后重启不会重复补写。用户设置保存在 `app_setting` 单例表中，首次升级会把旧浏览器中的冲煮行为、快捷键和提示音配置迁移入库，后续统一从数据库加载。
 
 切换为 MySQL：
 
@@ -164,7 +164,7 @@ npm run verify:crc   # 复核协议 CRC 字节结论
 
 以下依赖 BLE 实机行为（协议字节来自文档 + 参考实现 HCI 抓包，仿真无法覆盖），首次连接真机时请逐项确认：
 
-- [ ] 连接：搜索到 `TIMEMORE` 前缀设备；Device Information 型号读数应为 `TES017`（不符会在设置页提示）
+- [ ] 连接：搜索到 `TIMEMORE` 前缀设备；Device Information 型号读数应为 `TES017`（不符会在关于页提示）
 - [ ] 重量 / 流速 / 电量：100ms 上报、显示稳定，顶栏电量正常刷新
 - [ ] 去皮：`03 0D` 硬件去皮生效（秤自身显示归零）；若无 ACK 自动回退软件去皮，界面仍归零
 - [ ] 计时：开始 / 暂停 / 重置镜像同步到秤硬件计时
@@ -209,18 +209,18 @@ npm run verify:crc   # 复核协议 CRC 字节结论
 │   │   ├── config.js              # 配置加载与环境变量覆盖
 │   │   ├── index.js               # 服务入口、统一 JSON 错误处理与前端静态托管
 │   │   ├── db/                    # adapter.js(SQLite/MySQL + 增量迁移) schema.js seed.js
-│   │   └── routes/                # database / brewPlan / brewRecord
-│   └── test/                      # node:test 集成测试（api / config / migration / seed）
+│   │   └── routes/                # appSetting / database / brewPlan / brewRecord
+│   └── test/                      # node:test 集成测试（appSetting / api / config / migration / seed）
 └── web/                           # Vue 3 + TypeScript + Vite + Pinia
     └── src/
         ├── api/                   # client.ts（统一 API 封装）
         ├── ble/                   # frames(帧/多帧拆包) scale scaleClient simulator
-        ├── core/                  # planModel brewSession brewAudio pourConfig（纯逻辑 + 单测）
-        ├── stores/                # device session plans mode audio toast
+        ├── core/                  # planModel brewSession appSettings brewAudio pourConfig（纯逻辑 + 单测）
+        ├── stores/                # appSettings device session plans audio shortcuts toast
         ├── components/            # BrewChart DeviceActions PourRecipeCard PourConfigForm
         │                          # PourConfigDrawer PlanCueCard PlanStepsGrid
         │                          # PlanCockpitPanels PlanFocusHero ConfirmDialog
         │                          # ToggleSwitch AppToast
         ├── styles/                # tokens.css base.css
-        └── views/                 # WeighView / PlansView / HistoryView / SettingsView
+        └── views/                 # WeighView / PlansView / HistoryView / StatsView / SettingsView / AboutView
 ```

@@ -8,12 +8,8 @@ import { BrewSession, type BrewMeta } from '../core/brewSession'
 import { effectiveSteps, stepAt, targetAt, type BrewPlan, type PlanStep } from '../core/planModel'
 import { pushRecentBean, RECENT_BEANS_STORAGE_KEY } from '../core/pourConfig'
 import {
-  loadAutoStopMode,
   loadLastBrewPlanId,
-  loadRememberLastPlan,
-  saveAutoStopMode,
   saveLastBrewPlanId,
-  saveRememberLastPlan,
 } from '../core/brewPreferences'
 import { ScaleRemovalDetector } from '../core/planAutoStop'
 import { api } from '../api/client'
@@ -21,19 +17,28 @@ import { useDeviceStore } from './device'
 import { usePlansStore } from './plans'
 import { useToastStore } from './toast'
 import { useAudioStore } from './audio'
+import { useAppSettingsStore } from './appSettings'
 
 export const useSessionStore = defineStore('session', () => {
   const device = useDeviceStore()
   const plans = usePlansStore()
   const toast = useToastStore()
   const audio = useAudioStore()
+  const appSettings = useAppSettingsStore()
 
   const session = reactive(new BrewSession())
   const nowMs = ref(Date.now())
   const autoStart = ref(localStorage.getItem('autoStart') !== '0')
   const scaleTarget = ref(localStorage.getItem('scaleTarget') !== '0')
-  const rememberLastPlan = ref(loadRememberLastPlan(localStorage))
-  const autoStopMode = ref(loadAutoStopMode(localStorage))
+  const rememberLastPlan = computed({
+    get: () => appSettings.settings.brew.rememberLastPlan,
+    set: (value: boolean) => appSettings.setBrew({ rememberLastPlan: value }),
+  })
+  const autoStopMode = computed({
+    get: () => appSettings.settings.brew.autoStopMode,
+    set: (value: typeof appSettings.settings.brew.autoStopMode) =>
+      appSettings.setBrew({ autoStopMode: value }),
+  })
   const autoStopOnPlanEnd = computed({
     get: () => autoStopMode.value === 'planEnd',
     set: (enabled: boolean) => {
@@ -134,8 +139,6 @@ export const useSessionStore = defineStore('session', () => {
   onScopeDispose(() => clearInterval(tickTimer))
   watch(autoStart, (v) => localStorage.setItem('autoStart', v ? '1' : '0'))
   watch(scaleTarget, (v) => localStorage.setItem('scaleTarget', v ? '1' : '0'))
-  watch(rememberLastPlan, (v) => saveRememberLastPlan(localStorage, v))
-  watch(autoStopMode, (v) => saveAutoStopMode(localStorage, v), { immediate: true })
   watch(
     () => session.state,
     (state) => {

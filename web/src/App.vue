@@ -12,6 +12,7 @@ import PlansView from './views/PlansView.vue'
 import HistoryView from './views/HistoryView.vue'
 import StatsView from './views/StatsView.vue'
 import SettingsView from './views/SettingsView.vue'
+import AboutView from './views/AboutView.vue'
 import AppToast from './components/AppToast.vue'
 import DeviceActions from './components/DeviceActions.vue'
 import ShortcutHelpDialog from './components/ShortcutHelpDialog.vue'
@@ -27,15 +28,17 @@ import {
   type ShortcutPage,
 } from './core/shortcuts'
 import { canRunShortcutAction, runShortcutAction } from './core/shortcutRuntime'
+import type { SettingsSection } from './core/settingsNavigation'
 
-type Tab = ShortcutPage
+type Tab = ShortcutPage | 'about'
 
 const device = useDeviceStore()
 const plans = usePlansStore()
 const shortcuts = useShortcutsStore()
-const validTabs: Tab[] = ['weigh', 'plans', 'history', 'stats', 'settings']
+const validTabs: Tab[] = ['weigh', 'plans', 'history', 'stats', 'settings', 'about']
 const savedTab = localStorage.getItem('tab')
 const tab = ref<Tab>(validTabs.includes(savedTab as Tab) ? (savedTab as Tab) : 'weigh')
+const settingsSection = ref<SettingsSection>('brew')
 watch(tab, (v) => localStorage.setItem('tab', v))
 
 const tabViews: Record<Tab, Component> = {
@@ -44,9 +47,20 @@ const tabViews: Record<Tab, Component> = {
   history: HistoryView,
   stats: StatsView,
   settings: SettingsView,
+  about: AboutView,
 }
 /** KeepAlive 只接受单一子节点，故用动态组件承载各视图 */
 const currentView = computed(() => tabViews[tab.value])
+const currentViewProps = computed(() =>
+  tab.value === 'settings'
+    ? {
+        section: settingsSection.value,
+        'onUpdate:section': (section: SettingsSection) => {
+          settingsSection.value = section
+        },
+      }
+    : {},
+)
 const shortcutPlatform = currentShortcutPlatform()
 const helpOpen = ref(false)
 const helpHint = computed(() => {
@@ -60,6 +74,7 @@ const tabs: { key: Tab; label: string }[] = [
   { key: 'history', label: '历史记录' },
   { key: 'stats', label: '统计' },
   { key: 'settings', label: '设置' },
+  { key: 'about', label: '关于' },
 ]
 
 const statusText = computed(() => {
@@ -222,6 +237,7 @@ function resetDoublePress(): void {
 
 function openShortcutSettings(): void {
   tab.value = 'settings'
+  settingsSection.value = 'shortcuts'
 }
 
 onMounted(() => {
@@ -299,7 +315,7 @@ onBeforeUnmount(() => {
 
     <main class="content">
       <KeepAlive>
-        <component :is="currentView" />
+        <component :is="currentView" v-bind="currentViewProps" />
       </KeepAlive>
     </main>
 
@@ -396,10 +412,13 @@ onBeforeUnmount(() => {
   display: flex;
   gap: 4px;
   margin-left: auto;
+  white-space: nowrap;
 }
 
 .tab {
   padding: 8px 16px;
+  flex-shrink: 0;
+  white-space: nowrap;
   font-size: 13px;
   color: var(--tx-mute);
   border-radius: 4px;
@@ -437,5 +456,45 @@ onBeforeUnmount(() => {
 .content {
   flex: 1;
   overflow: auto;
+}
+
+@media (max-width: 980px) {
+  .topbar {
+    gap: 12px;
+    padding: 0 14px;
+  }
+
+  .brand-sub {
+    display: none;
+  }
+
+  .tab {
+    padding: 8px 10px;
+  }
+}
+
+@media (max-width: 760px) {
+  .topbar {
+    gap: 8px;
+    overflow: hidden;
+  }
+
+  .brand-name,
+  .brand-sub,
+  .conn {
+    display: none;
+  }
+
+  .tabs {
+    flex: 1;
+    min-width: 0;
+    margin-left: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .tabs::-webkit-scrollbar {
+    display: none;
+  }
 }
 </style>

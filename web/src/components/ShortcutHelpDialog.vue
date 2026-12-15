@@ -12,7 +12,7 @@ import { useShortcutsStore } from '../stores/shortcuts'
 
 const props = defineProps<{
   open: boolean
-  activeTab: ShortcutPage
+  activeTab: ShortcutPage | 'about'
 }>()
 
 const emit = defineEmits<{

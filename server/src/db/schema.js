@@ -37,6 +37,15 @@ const SQLITE_DDL = [
     dripper TEXT
   )`,
   `CREATE INDEX IF NOT EXISTS idx_brew_record_startedAt ON brew_record(startedAt)`,
+  `CREATE TABLE IF NOT EXISTS app_setting (
+    id INTEGER PRIMARY KEY,
+    schemaVersion INTEGER NOT NULL,
+    brewSettings TEXT NOT NULL,
+    shortcutSettings TEXT NOT NULL,
+    audioSettings TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    updatedAt INTEGER NOT NULL
+  )`,
 ]
 
 const MYSQL_DDL = [
@@ -71,6 +80,15 @@ const MYSQL_DDL = [
     waterTemp DOUBLE,
     dripper VARCHAR(32),
     KEY idx_brew_record_startedAt (startedAt)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+  `CREATE TABLE IF NOT EXISTS app_setting (
+    id TINYINT UNSIGNED PRIMARY KEY,
+    schemaVersion INT UNSIGNED NOT NULL,
+    brewSettings MEDIUMTEXT NOT NULL,
+    shortcutSettings MEDIUMTEXT NOT NULL,
+    audioSettings MEDIUMTEXT NOT NULL,
+    revision BIGINT UNSIGNED NOT NULL,
+    updatedAt BIGINT NOT NULL
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
 ]
 

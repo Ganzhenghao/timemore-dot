@@ -11,6 +11,7 @@ import { DbManager } from './db/adapter.js'
 import { databaseRoutes } from './routes/database.js'
 import { brewPlanRoutes } from './routes/brewPlan.js'
 import { brewRecordRoutes } from './routes/brewRecord.js'
+import { appSettingRoutes } from './routes/appSetting.js'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 const DIST = path.join(ROOT, 'web', 'dist')
@@ -25,6 +26,7 @@ export async function createApp(config = loadConfig()) {
 
   app.get('/api/health', (req, res) => res.json({ ok: true, data: { db: dbm.cfg.type } }))
   app.use('/api', databaseRoutes(dbm))
+  app.use('/api', appSettingRoutes(dbm))
   app.use('/api', brewPlanRoutes(dbm))
   app.use('/api', brewRecordRoutes(dbm))
 

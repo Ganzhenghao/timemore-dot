@@ -1,43 +1,26 @@
-import { computed, ref } from 'vue'
+import { computed } from 'vue'
 import { defineStore } from 'pinia'
 import {
   SHORTCUT_DEFINITIONS,
-  SHORTCUT_STORAGE_KEY,
   cloneShortcutBinding,
   cloneShortcutMap,
   createDefaultShortcutBindings,
   findShortcutConflict,
-  parseStoredShortcutBindings,
-  serializeShortcutBindings,
   validateShortcutBinding,
   type ShortcutBinding,
   type ShortcutCommand,
   type ShortcutMap,
 } from '../core/shortcuts'
+import { useAppSettingsStore } from './appSettings'
 
 export type ShortcutAssignmentResult =
   | { ok: true }
   | { ok: false; message: string; conflict?: ShortcutCommand }
 
-function loadBindings(): ShortcutMap {
-  try {
-    return parseStoredShortcutBindings(localStorage.getItem(SHORTCUT_STORAGE_KEY))
-  } catch {
-    return createDefaultShortcutBindings()
-  }
-}
-
 export const useShortcutsStore = defineStore('shortcuts', () => {
-  const bindings = ref<ShortcutMap>(loadBindings())
+  const appSettings = useAppSettingsStore()
+  const bindings = computed<ShortcutMap>(() => appSettings.settings.shortcuts)
   const defaults = createDefaultShortcutBindings()
-
-  function persist(): void {
-    try {
-      localStorage.setItem(SHORTCUT_STORAGE_KEY, serializeShortcutBindings(bindings.value))
-    } catch {
-      // 本地存储不可用时仍让本次会话生效，避免阻断冲煮操作。
-    }
-  }
 
   function assign(command: ShortcutCommand, binding: ShortcutBinding): ShortcutAssignmentResult {
     const normalized = cloneShortcutBinding(binding)!
@@ -50,17 +33,12 @@ export const useShortcutsStore = defineStore('shortcuts', () => {
       const label = SHORTCUT_DEFINITIONS.find((item) => item.command === conflict)?.label ?? conflict
       return { ok: false, conflict, message: `该按键已用于「${label}」` }
     }
-    bindings.value = {
-      ...bindings.value,
-      [command]: normalized,
-    }
-    persist()
+    appSettings.setShortcut(command, normalized)
     return { ok: true }
   }
 
   function clear(command: ShortcutCommand): void {
-    bindings.value = { ...bindings.value, [command]: null }
-    persist()
+    appSettings.setShortcut(command, null)
   }
 
   function reset(command: ShortcutCommand): ShortcutAssignmentResult {
@@ -73,8 +51,7 @@ export const useShortcutsStore = defineStore('shortcuts', () => {
   }
 
   function resetAll(): void {
-    bindings.value = cloneShortcutMap(defaults)
-    persist()
+    appSettings.setShortcuts(cloneShortcutMap(defaults))
   }
 
   const helpBinding = computed(() => bindings.value.openHelp)

@@ -2,8 +2,17 @@
  * 后端 API 客户端：统一 { ok, data, error } 响应处理。
  */
 import type { PlanSnapshot } from '../core/planModel'
+import type { AppSettings, AppSettingsPatch } from '../core/appSettings'
 
-class ApiError extends Error {}
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly data?: unknown,
+  ) {
+    super(message)
+  }
+}
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const resp = await fetch(url, {
@@ -14,9 +23,9 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
   try {
     body = await resp.json()
   } catch {
-    throw new ApiError(`HTTP ${resp.status}`)
+    throw new ApiError(`HTTP ${resp.status}`, resp.status)
   }
-  if (!body.ok) throw new ApiError(body.error ?? `HTTP ${resp.status}`)
+  if (!body.ok) throw new ApiError(body.error ?? `HTTP ${resp.status}`, resp.status, body.data)
   return body.data as T
 }
 
@@ -29,6 +38,13 @@ export interface DbConfigView {
   mysql?: { host: string; port: number; user: string; database: string }
   configFile: string
   envOverrides: string[]
+}
+
+export interface AppSettingsView {
+  initialized: boolean
+  revision: number
+  updatedAt: number | null
+  settings: AppSettings
 }
 
 export interface BrewRecordRow {
@@ -84,6 +100,9 @@ export interface BrewStats {
 export const api = {
   health: () => request<{ db: string }>('/api/health'),
   databaseCurrent: () => request<DbConfigView>('/api/database/current'),
+  appSettingsCurrent: () => request<AppSettingsView>('/api/appSetting/getCurrent'),
+  appSettingsSave: (expectedRevision: number, patch: AppSettingsPatch) =>
+    post<AppSettingsView>('/api/appSetting/save', { expectedRevision, patch }),
 
   planList: () => request<BrewPlanRow[]>('/api/brewPlan/list'),
   planSave: (plan: unknown) => post<{ id: number }>('/api/brewPlan/save', plan),

@@ -1,12 +1,9 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
-import {
-  SHORTCUT_STORAGE_KEY,
-  createDefaultShortcutBindings,
-  parseStoredShortcutBindings,
-} from '../core/shortcuts'
+import { createDefaultShortcutBindings } from '../core/shortcuts'
 import { useShortcutsStore } from './shortcuts'
+import { useAppSettingsStore } from './appSettings'
 
 describe('shortcut store', () => {
   beforeEach(() => {
@@ -14,20 +11,17 @@ describe('shortcut store', () => {
     setActivePinia(createPinia())
   })
 
-  it('修改立即生效并持久化，重新创建设置后仍可读取', () => {
+  it('修改立即生效并同步到应用设置', () => {
     const store = useShortcutsStore()
+    const appSettings = useAppSettingsStore()
     const binding = { kind: 'chord' as const, mods: ['mod' as const, 'alt' as const], code: 'KeyK' }
     expect(store.assign('goSettings', binding).ok).toBe(true)
-    expect(parseStoredShortcutBindings(localStorage.getItem(SHORTCUT_STORAGE_KEY)).goSettings).toEqual(
-      binding,
-    )
-
-    setActivePinia(createPinia())
-    expect(useShortcutsStore().bindings.goSettings).toEqual(binding)
+    expect(appSettings.settings.shortcuts.goSettings).toEqual(binding)
   })
 
-  it('冲突时不覆盖现有配置，清除和恢复默认都能持久化', () => {
+  it('冲突时不覆盖现有配置，清除和恢复默认都会同步到应用设置', () => {
     const store = useShortcutsStore()
+    const appSettings = useAppSettingsStore()
     const result = store.assign('goSettings', { kind: 'chord', mods: ['alt'], code: 'Digit1' })
     expect(result).toEqual({
       ok: false,
@@ -38,14 +32,13 @@ describe('shortcut store', () => {
 
     store.clear('cycleWeighView')
     expect(store.bindings.cycleWeighView).toBeNull()
-    expect(parseStoredShortcutBindings(localStorage.getItem(SHORTCUT_STORAGE_KEY)).cycleWeighView).toBeNull()
+    expect(appSettings.settings.shortcuts.cycleWeighView).toBeNull()
 
     store.resetAll()
     expect(store.bindings).toEqual(createDefaultShortcutBindings())
   })
 
-  it('损坏或重复的本地配置整体回退到默认值', () => {
-    localStorage.setItem(SHORTCUT_STORAGE_KEY, '{bad')
+  it('没有数据库设置时使用默认快捷键', () => {
     expect(useShortcutsStore().bindings).toEqual(createDefaultShortcutBindings())
   })
 })

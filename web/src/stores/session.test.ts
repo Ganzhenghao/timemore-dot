@@ -3,11 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { nextTick } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import type { BrewPlanRow } from '../api/client'
-import {
-  AUTO_STOP_MODE_STORAGE_KEY,
-  LAST_BREW_PLAN_STORAGE_KEY,
-  LEGACY_AUTO_STOP_ON_PLAN_END_STORAGE_KEY,
-} from '../core/brewPreferences'
+import { LAST_BREW_PLAN_STORAGE_KEY } from '../core/brewPreferences'
+import { useAppSettingsStore } from './appSettings'
 import { useDeviceStore } from './device'
 import { usePlansStore } from './plans'
 import { useSessionStore } from './session'
@@ -48,7 +45,7 @@ describe('冲煮会话偏好', () => {
   })
 
   it('关闭记忆时保持自由冲煮，失效计划会清除记录', async () => {
-    localStorage.setItem('rememberLastPlan', '0')
+    useAppSettingsStore().setBrew({ rememberLastPlan: false })
     localStorage.setItem(LAST_BREW_PLAN_STORAGE_KEY, '2')
     const disabled = useSessionStore()
     const plans = usePlansStore()
@@ -58,7 +55,6 @@ describe('冲煮会话偏好', () => {
     expect(disabled.selectedPlanId).toBeNull()
 
     setActivePinia(createPinia())
-    localStorage.removeItem('rememberLastPlan')
     localStorage.setItem(LAST_BREW_PLAN_STORAGE_KEY, '99')
     const stale = useSessionStore()
     const stalePlans = usePlansStore()
@@ -88,13 +84,12 @@ describe('冲煮会话偏好', () => {
     expect(localStorage.getItem(LAST_BREW_PLAN_STORAGE_KEY)).toBe('2')
   })
 
-  it('计划结束的两个停止开关互斥，并迁移旧版配置', () => {
-    localStorage.setItem(LEGACY_AUTO_STOP_ON_PLAN_END_STORAGE_KEY, '1')
+  it('计划结束的两个停止开关保持互斥', () => {
+    useAppSettingsStore().setBrew({ autoStopMode: 'planEnd' })
     const session = useSessionStore()
 
     expect(session.autoStopOnPlanEnd).toBe(true)
     expect(session.autoStopOnScaleRemoved).toBe(false)
-    expect(localStorage.getItem(AUTO_STOP_MODE_STORAGE_KEY)).toBe('planEnd')
 
     session.autoStopOnScaleRemoved = true
     expect(session.autoStopOnPlanEnd).toBe(false)

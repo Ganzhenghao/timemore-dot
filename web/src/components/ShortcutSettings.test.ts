@@ -4,7 +4,6 @@ import { mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import ShortcutSettings from './ShortcutSettings.vue'
 import { useShortcutsStore } from '../stores/shortcuts'
-import { SHORTCUT_STORAGE_KEY, parseStoredShortcutBindings } from '../core/shortcuts'
 
 function press(element: Element, init: KeyboardEventInit): void {
   element.dispatchEvent(
@@ -31,7 +30,7 @@ describe('ShortcutSettings', () => {
     vi.useRealTimers()
   })
 
-  it('可在称量操作中录制连续按键并立即持久化', async () => {
+  it('可在称量操作中录制连续按键并立即应用', async () => {
     const wrapper = mount(ShortcutSettings, {
       global: { plugins: [pinia] },
     })
@@ -43,10 +42,6 @@ describe('ShortcutSettings', () => {
     await wrapper.vm.$nextTick()
 
     expect(useShortcutsStore().bindings.tare).toEqual({ kind: 'double', code: 'KeyD' })
-    expect(parseStoredShortcutBindings(localStorage.getItem(SHORTCUT_STORAGE_KEY)).tare).toEqual({
-      kind: 'double',
-      code: 'KeyD',
-    })
     expect(wrapper.text()).toContain('已设为 D × 2')
   })
 
